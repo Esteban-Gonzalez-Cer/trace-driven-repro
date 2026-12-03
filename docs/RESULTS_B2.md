@@ -146,3 +146,6 @@ gap: code the model was never shown. Its crash check rarely changed an outcome. 
 did not move fix quality. With 28 bugs, a gain of one bug is within noise. **B2 becomes the
 demo pipeline for Phase 6**, as planned, for its file requests and its crash check (which can
 become the PR's regression test). The demo will not claim better fixes than B.
+
+The four bugs followed end to end are in [`CASE_STUDIES.md`](CASE_STUDIES.md); both studies are
+summarised in plain language in [`WRITEUP.md`](WRITEUP.md).
