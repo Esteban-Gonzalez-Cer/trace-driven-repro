@@ -3,7 +3,14 @@ from typing import Any
 
 import pytest
 
-from tracerepro.dataset.manifest import PROJECT_ROOT, ManifestError, load_manifest, parse_manifest
+from tracerepro.dataset.manifest import (
+    PROJECT_ROOT,
+    ManifestError,
+    dump_manifest,
+    load_manifest,
+    manifest_to_dict,
+    parse_manifest,
+)
 
 TOY = PROJECT_ROOT / "tests" / "fixtures" / "tiny_lib" / "manifest.yaml"
 MANIFESTS = sorted((PROJECT_ROOT / "benchmark" / "manifests").glob("*.yaml"))
@@ -37,6 +44,19 @@ def test_benchmark_manifests_load(path: Path) -> None:
     assert path.stem == m.id
     lock = m.deps_lock_path()
     assert lock is not None and lock.is_file()
+    assert m.c_fix is not None  # only a live manifest may lack one: it is never graded
+    assert dump_manifest(m) in path.read_text()  # the optional c_fix keeps the files' bytes
+
+
+def test_a_live_manifest_has_no_fix_commit() -> None:
+    data = minimal()
+    del data["c_fix"]
+    m = parse_manifest(data)
+    assert m.c_fix is None and "c_fix" not in manifest_to_dict(m)
+    assert parse_manifest(manifest_to_dict(m)) == m
+    with pytest.raises(ManifestError, match="never graded"):
+        _ = m.fix_commit
+    assert parse_manifest(minimal()).fix_commit == "b" * 40
 
 
 def test_github_repo_location() -> None:
@@ -50,6 +70,8 @@ def test_github_repo_location() -> None:
         ({"repo": "https://evil.example/x"}, "repo must be"),
         ({"c_bug": "abc123"}, "full 40-character"),
         ({"c_fix": "a" * 40}, "must differ"),
+        ({"c_fix": "short"}, "c_fix must be a full"),
+        ({"c_fix": 7}, "c_fix must be a full"),
         ({"python_version": "3.11-slim"}, "invalid python_version"),
         ({"python_version": "2.7"}, "invalid python_version"),
         ({"image_tag": "bug_env:other"}, "image_tag must be"),

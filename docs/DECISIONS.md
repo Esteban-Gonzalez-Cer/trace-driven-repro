@@ -599,6 +599,40 @@ model text, the token in `.env`, `api.github.com` only, no redirects).
   never as a Bearer token (Supabase's guidance for its non-JWT keys). It never crosses a
   redirect and is scrubbed from errors.
 
+## 2026-12-04: Live fix jobs, the preview and the replay (S4, S5)
+
+- **A live manifest has no `c_fix`.** Our own app has no maintainers' fix, so `c_fix` became
+  optional, only for manifests the live demo makes in memory (`live-<sha12>`). The evaluator
+  reads it through `Manifest.fix_commit`, which refuses a live manifest, so one can never be
+  graded by mistake; a test pins that every benchmark manifest still has one, and their YAML is
+  byte-for-byte unchanged.
+- **The release must be in `main`'s history before anything is built from it.** It is checked in
+  a local clone (`git merge-base --is-ancestor`), on top of the publisher's check through
+  GitHub's API. Why: GitHub serves a fork's commits through the parent repository, so a release
+  naming someone's fork commit would otherwise be built, tested and shown to the model.
+- **The same image builder and sandbox as the benchmark.** The app's lock is read at the release
+  and must pass the harness's lock rules (exact pins, no options such as `--index-url`); the
+  image is `bug_env:live-<sha12>`, built once per release.
+- **The baseline is the app's tests that pass twice at the release**, cached per release. None
+  passing refuses the job: B2's "no regressions" check would mean nothing.
+- **A second, independent sandbox run of the final patch** before the replay, rather than
+  trusting the pipeline's own run.
+- **The preview reuses the bug image with the fixed tree mounted read-only.** The image's
+  editable install points at `/repo`, so no second build is needed and no patched code runs at
+  build time. It runs with the sandbox's hardening on an internal Docker network (no internet,
+  no route to the Mac, no published port), with no DSN or secret, and is removed afterwards.
+  The request is sent from a second, one-shot container on that network, using the standard
+  library only.
+- **The replay runs before and after.** "500 before, 200 after" is shown, not assumed. "Still
+  failing" ends the job with no PR. "Did not crash on its own" (the request needed earlier ones;
+  LIMITATIONS.md) does not stop it, and the PR says what the replay got. A preview that fails to
+  start does not condemn a fix the tests passed; the timeline says so.
+- **Checked for real on 2026-12-04**, with a hand-written fix for the search crash in place of the
+  model's (no model call). The run built the image and ran the baseline twice (29 tests), then
+  the sandbox (29 of 29) and the replay (500 before, 200 after). The discount crash replayed as
+  "not on its own" (404), and an empty patch as "still failing". It took about 25 s, and left no
+  container or network behind.
+
 ## Open (spec §16)
 
 - Real deadline (the plan assumes 12 weeks from 2026-11-01).
