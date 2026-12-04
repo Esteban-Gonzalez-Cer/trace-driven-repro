@@ -69,6 +69,23 @@ jobs:
         env:
           TRACEREPRO_BUG: ${{ matrix.bug }}
 
+  ingest-function:
+    # The public crash receiver (supabase/functions/ingest). Deno 2.1 is what Supabase's Edge
+    # Runtime runs; the tests use a fake database and no network.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: supabase/functions/ingest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: denoland/setup-deno@v2.0.5
+        with:
+          deno-version: v2.1.x
+      - run: deno fmt --check
+      - run: deno lint
+      - run: deno check index.ts handler.ts handler_test.ts
+      - run: deno test --no-prompt handler_test.ts
+
   secrets:
     runs-on: ubuntu-latest
     permissions:

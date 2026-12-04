@@ -663,6 +663,30 @@ repositories; Python web apps with the preview and replay kept. C1 is the data m
   modules, protected key and status, a stranger's delete removing nothing, the rate and backlog
   limits, cascade on delete).
 
+## 2026-12-05: The public crash receiver (C2)
+
+Apps hosted anywhere send their crash reports to a Supabase Edge Function, `ingest`, instead of
+to the Mac, which still accepts no connection from the internet.
+
+- **Same rules as the local receiver** (`live/ingest.py`, S3), ported to TypeScript with only Web
+  APIs and no imports: POST to `/api/<project>/envelope/` or `/store/` only; 1 MB as sent and
+  again while unzipping; `event` items only, at most 50; the project's key compared in constant
+  time (both sides hashed first, so the length does not leak).
+- **No way to probe for projects.** An unknown project and a wrong key get the same 401, and the
+  comparison runs in both cases.
+- **The database keeps the limits.** `accept_raw_event` counts per project and minute (60) and
+  per backlog (500), so the limits hold across the function's many short-lived copies; the
+  function turns them into 429 with `Retry-After: 60`, which the SDK honors.
+- **It stores, it does not convert.** The report is stored as sent; the Mac converts it with the
+  tested Python code and deletes it. One converter, already reviewed, instead of two.
+- **JWT checking is off for this function only** (`verify_jwt: false`), because a Sentry SDK
+  sends its DSN key, not a Supabase token. The function uses the service key Supabase injects
+  into it; nothing is pasted or stored by us.
+- **Tested** with `deno test` and a fake database (gzip, a zip bomb, wrong and missing keys, bad
+  lengths, too many items, limits, a database failure), in CI on Deno 2.1, the version of
+  Supabase's Edge Runtime; and once end to end on a local Supabase: a real `sentry_sdk` crash was
+  stored in `raw_events` with its release, and a wrong key was refused with 401.
+
 ## Open (spec §16)
 
 - Real deadline (the plan assumes 12 weeks from 2026-11-01).
