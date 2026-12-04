@@ -1,7 +1,7 @@
 """Dashboard buttons: rows in `commands`, polled every few seconds and run if they are known.
 
 Only signed-in, allow-listed users can add a row (S2's row-level security), and only with the
-three names below; the backend checks again anyway. It also checks each command's arguments
+names below; the backend checks again anyway. It also checks each command's arguments
 exactly, refuses a command older than `stale_after` seconds (a button pressed while the backend
 was off does not fire hours later), runs it, and writes the result and who asked to the log.
 The dashboard never reaches this Mac: the backend pulls the commands.
@@ -22,7 +22,12 @@ log = logging.getLogger(__name__)
 
 INTERVAL = 3.0
 STALE_AFTER = 300.0
-ARGUMENTS = {"traffic_start": set(), "traffic_stop": set(), "retry_fix": {"incident_id"}}
+ARGUMENTS = {
+    "traffic_start": {"project_id"},
+    "traffic_stop": {"project_id"},
+    "retry_fix": {"incident_id"},
+    "sync_repos": set(),
+}
 assert set(ARGUMENTS) == COMMANDS
 
 # args, who asked (the user's id) -> a short result for the dashboard
@@ -33,10 +38,10 @@ def check_arguments(name: str, args: dict[str, Any]) -> str | None:
     """Why the arguments are wrong, or None."""
     if set(args) != ARGUMENTS[name]:
         return f"{name} takes {sorted(ARGUMENTS[name]) or 'no arguments'}"
-    if name == "retry_fix":
-        value = args["incident_id"]
+    for key in ARGUMENTS[name]:
+        value = args[key]
         if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-            return "incident_id must be a positive whole number"
+            return f"{key} must be a positive whole number"
     return None
 
 

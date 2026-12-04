@@ -154,10 +154,12 @@ def create_ingest_app(
     *,
     clients: frozenset[str] = LOOPBACK,
     per_minute: int = PER_MINUTE,
+    project: str = PROJECT,
 ) -> FastAPI:
     if len(key) < MIN_KEY:
         raise ValueError(f"the ingest key needs at least {MIN_KEY} characters")
     limit = RateLimit(per_minute)
+    expected = project
     app = FastAPI(title="trace-driven-repro ingest", docs_url=None, redoc_url=None,
                   openapi_url=None)  # fmt: skip
 
@@ -174,7 +176,7 @@ def create_ingest_app(
         return JSONResponse({"detail": exc.detail}, status_code=exc.status, headers=headers)
 
     async def intake(request: Request, project: str, envelope: bool) -> dict[str, Any]:
-        if project != PROJECT:
+        if project != expected:
             raise HTTPException(404, "no such project")
         raw = await _read_capped(request)
         given = sentry_key(request.headers.get("x-sentry-auth"),

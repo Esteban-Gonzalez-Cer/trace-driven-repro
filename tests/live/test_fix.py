@@ -21,6 +21,7 @@ from tracerepro.live.publisher import Replay as PrReplay
 from tracerepro.live.server import DEMO_CONFIG
 from tracerepro.live.store import MemoryStore
 
+from .test_incidents import demo_store
 from .test_sentry_event import app_frame, event
 
 RELEASE = "ab" * 20
@@ -91,9 +92,9 @@ class Fake(LiveFixer):
 
 
 def run(fixer: Fake, tmp_path: Path, **event_over: Any) -> tuple[str, MemoryStore]:
-    store = MemoryStore()
+    store = demo_store()
     manager = IncidentManager(store, fixer, root=tmp_path, background=False)
-    manager.receive(event(app_frame(), release=RELEASE, **event_over))
+    manager.receive(event(app_frame(), release=RELEASE, **event_over), 1)
     return store.incidents[1]["status"], store
 
 
@@ -187,9 +188,9 @@ def test_a_refused_publish_leaves_the_fix_in_the_preview(tmp_path):
 
 def test_a_short_release_is_refused(tmp_path):
     fixer = Fake()
-    store = MemoryStore()
+    store = demo_store()
     manager = IncidentManager(store, fixer, root=tmp_path, background=False)
-    manager.receive(event(app_frame(), release="abcdef1"))
+    manager.receive(event(app_frame(), release="abcdef1"), 1)
     assert store.incidents[1]["status"] == "not_fixed" and not fixer.calls
 
 

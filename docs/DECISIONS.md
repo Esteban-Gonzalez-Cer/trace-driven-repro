@@ -659,6 +659,36 @@ model text, the token in `.env`, `api.github.com` only, no redirects).
   `import.meta.env.DEV`, so production builds leave it out; checked by building with the flag set.
 - **Supply chain:** exact versions and a lockfile, `npm ci`, install scripts off (`.npmrc`).
 
+## 2026-12-05: Projects: linking the owner's own repositories (C1)
+
+The owner asked to connect repositories and deployed servers from the dashboard, as Vercel or
+Render do, instead of one hard-wired app on the Mac. Chosen with the owner: crashes from apps
+hosted anywhere, through a public receiver on Supabase; a GitHub App; only the owner's own
+repositories; Python web apps with the preview and replay kept. C1 is the data model.
+
+- **A project is a linked repository plus how to run it**: branch, Python version (3.10–3.13),
+  lock file, ASGI or WSGI with a `module:attribute`, health path and the deployed server's
+  address. The database refuses anything else: `https://` and a public host name only (no IP,
+  port, path or user), no `..` in paths, and a module pattern that cannot carry a command. The
+  app is started from an argument list, never a shell (C4).
+- **Repositories come only from GitHub's own answer.** `github_repos` is written by the backend
+  after asking GitHub with the App's key (C3); a browser cannot add one, so a project can only
+  point at a repository the owner installed the App on.
+- **A changed project is checked again.** A new project, or a change to how it is built, started
+  or reached, goes back to "checking" (a trigger) until the backend checks it. Status, key and
+  author are not columns a person can write.
+- **Each project has its own DSN key**, 48 random hex characters made by the database, readable
+  by allowed users (it goes into their app's settings) and changed only by `rotate_dsn_key`.
+- **Raw crash reports are the service role's only.** The public receiver stores them through
+  `accept_raw_event`, which also enforces 60 events a minute and 500 waiting per project. The
+  backend converts each with the tested `sentry_event.convert` and deletes it, also when it is
+  rejected, so an app's request data does not stay in the database.
+- **Still one allow-list.** Every allowed user sees every project: this is the owner's tool, not
+  a service for strangers. At most 20 projects (each is health-checked every 10 s).
+- **Tested** with pgTAP on a local Supabase: 146 checks, 49 of them new (refused addresses and
+  modules, protected key and status, a stranger's delete removing nothing, the rate and backlog
+  limits, cascade on delete).
+
 ## Open (spec §16)
 
 - Real deadline (the plan assumes 12 weeks from 2026-11-01).

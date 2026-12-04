@@ -8,6 +8,9 @@ Supabase.
 
 The rows and their limits are defined in `supabase/migrations/`; the backend writes with the
 service role, which bypasses row-level security, so every value is cut to the column's limit here.
+
+Since C1 every incident and uptime check belongs to a project (a linked GitHub repository), and
+crash reports arrive as `raw_events` written by the public receiver (supabase/functions/ingest).
 """
 
 from __future__ import annotations
@@ -33,7 +36,8 @@ _STEP = re.compile(r"[a-z][a-z0-9_]{0,39}")
 EVENT_STATES = {"started", "succeeded", "failed", "skipped", "info"}
 INCIDENT_STATUSES = {"new", "fixing", "fixed_preview", "pr_opened", "not_fixed"}
 JOB_STATES = {"queued", "running", "succeeded", "failed", "cancelled"}
-COMMANDS = {"traffic_start", "traffic_stop", "retry_fix"}
+COMMANDS = {"traffic_start", "traffic_stop", "retry_fix", "sync_repos"}
+PROJECT_STATUSES = {"checking", "ready", "error"}
 
 
 class StoreError(RuntimeError):
@@ -51,6 +55,47 @@ class Incident:
     status: str
     event_count: int
     release_sha: str | None
+    project_id: int
+
+
+@dataclass(frozen=True)
+class Project:
+    """A linked repository and how to build, start and reach its app (typed on the dashboard,
+    checked by the database's constraints and again by the backend before use)."""
+
+    id: int
+    name: str
+    repo_id: int
+    full_name: str
+    installation_id: int
+    private: bool
+    branch: str
+    python_version: str
+    lock_file: str
+    server_kind: str
+    app_module: str
+    health_path: str
+    public_url: str
+    status: str
+
+
+@dataclass(frozen=True)
+class RawEvent:
+    id: int
+    project_id: int
+    event: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Repo:
+    """A repository the GitHub App can use, as GitHub itself reported it."""
+
+    repo_id: int
+    full_name: str
+    owner: str
+    private: bool
+    default_branch: str
+    installation_id: int
 
 
 @dataclass(frozen=True)
@@ -63,7 +108,7 @@ class Command:
 
 
 class Store(Protocol):
-    def find_incident(self, fingerprint: str) -> Incident | None: ...
+    def find_incident(self, project_id: int, fingerprint: str) -> Incident | None: ...
     def get_incident(self, incident_id: int) -> Incident | None: ...
     def create_incident(self, row: dict[str, Any]) -> Incident: ...
     def update_incident(self, incident_id: int, fields: dict[str, Any]) -> None: ...
@@ -75,10 +120,17 @@ class Store(Protocol):
     def update_fix_job(self, job_id: int, fields: dict[str, Any]) -> None: ...
     def fix_jobs_since(self, since: str) -> int: ...
     def add_uptime_check(
-        self, ok: bool, status_code: int | None, latency_ms: int | None, error: str | None
-    ) -> None: ...
+        self, project_id: int, ok: bool, status_code: int | None, latency_ms: int | None,
+        error: str | None,
+    ) -> None: ...  # fmt: skip
     def pending_commands(self, limit: int = 20) -> list[Command]: ...
     def finish_command(self, command_id: int, result: str) -> None: ...
+    def projects(self, status: str | None = None) -> list[Project]: ...
+    def get_project(self, project_id: int) -> Project | None: ...
+    def set_project_status(self, project_id: int, status: str, message: str) -> None: ...
+    def replace_repos(self, repos: list[Repo]) -> None: ...
+    def pending_raw_events(self, limit: int = 20) -> list[RawEvent]: ...
+    def delete_raw_event(self, event_id: int) -> None: ...
 
 
 def event_row(
@@ -98,8 +150,39 @@ def event_row(
 def _incident(row: dict[str, Any]) -> Incident:
     return Incident(
         int(row["id"]), row["fingerprint"], row["status"], int(row["event_count"]),
-        row.get("release_sha"),
+        row.get("release_sha"), int(row["project_id"]),
     )  # fmt: skip
+
+
+PROJECT_COLUMNS = (
+    "id,name,repo_id,branch,python_version,lock_file,server_kind,app_module,health_path,"
+    "public_url,status,github_repos(full_name,installation_id,private)"
+)
+
+
+def _project(row: dict[str, Any]) -> Project:
+    repo = row.get("github_repos") or {}
+    return Project(
+        id=int(row["id"]), name=str(row["name"]), repo_id=int(row["repo_id"]),
+        full_name=str(repo.get("full_name", "")),
+        installation_id=int(repo.get("installation_id", 0)),
+        private=bool(repo.get("private", True)), branch=str(row["branch"]),
+        python_version=str(row["python_version"]), lock_file=str(row["lock_file"]),
+        server_kind=str(row["server_kind"]), app_module=str(row["app_module"]),
+        health_path=str(row["health_path"]), public_url=str(row["public_url"]),
+        status=str(row["status"]),
+    )  # fmt: skip
+
+
+def _check_status(status: str) -> None:
+    if status not in PROJECT_STATUSES:
+        raise StoreError("bad project status")
+
+
+def _repo_row(repo: Repo) -> dict[str, Any]:
+    return {"repo_id": repo.repo_id, "full_name": repo.full_name, "owner": repo.owner,
+            "private": repo.private, "default_branch": repo.default_branch[:255],
+            "installation_id": repo.installation_id, "synced_at": now_iso()}  # fmt: skip
 
 
 def _check_fields(fields: dict[str, Any], allowed: set[str]) -> None:
@@ -126,6 +209,9 @@ class MemoryStore:
         self.jobs: dict[int, dict[str, Any]] = {}
         self.uptime: list[dict[str, Any]] = []
         self.commands: dict[int, dict[str, Any]] = {}
+        self.repos: dict[int, dict[str, Any]] = {}
+        self.project_rows: dict[int, dict[str, Any]] = {}
+        self.raw_events: dict[int, dict[str, Any]] = {}
         self._ids: dict[str, itertools.count[int]] = {}
         self._lock = threading.Lock()
 
@@ -133,11 +219,11 @@ class MemoryStore:
         """Each table numbers its rows from 1, as an identity column does."""
         return next(self._ids.setdefault(table, itertools.count(1)))
 
-    def find_incident(self, fingerprint: str) -> Incident | None:
+    def find_incident(self, project_id: int, fingerprint: str) -> Incident | None:
         with self._lock:
-            row = next(
-                (r for r in self.incidents.values() if r["fingerprint"] == fingerprint), None
-            )
+            row = next((r for r in self.incidents.values()
+                        if r["project_id"] == project_id and r["fingerprint"] == fingerprint),
+                       None)  # fmt: skip
             return _incident(row) if row else None
 
     def get_incident(self, incident_id: int) -> Incident | None:
@@ -147,7 +233,10 @@ class MemoryStore:
 
     def create_incident(self, row: dict[str, Any]) -> Incident:
         with self._lock:
-            if any(r["fingerprint"] == row["fingerprint"] for r in self.incidents.values()):
+            if row.get("project_id") not in self.project_rows:
+                raise StoreError("no such project")
+            if any(r["project_id"] == row["project_id"] and r["fingerprint"] == row["fingerprint"]
+                   for r in self.incidents.values()):  # fmt: skip
                 raise StoreError("duplicate fingerprint")
             new = {"status": "new", "event_count": 1, "first_seen": now_iso(),
                    "last_seen": now_iso(), "release_sha": None, **copy.deepcopy(row),
@@ -185,11 +274,13 @@ class MemoryStore:
             return sum(1 for j in self.jobs.values() if j["created_at"] >= since)
 
     def add_uptime_check(
-        self, ok: bool, status_code: int | None, latency_ms: int | None, error: str | None
-    ) -> None:
+        self, project_id: int, ok: bool, status_code: int | None, latency_ms: int | None,
+        error: str | None,
+    ) -> None:  # fmt: skip
         with self._lock:
-            self.uptime.append({"ok": ok, "status_code": status_code, "latency_ms": latency_ms,
-                                "error": error, "checked_at": now_iso()})  # fmt: skip
+            self.uptime.append({"project_id": project_id, "ok": ok, "status_code": status_code,
+                                "latency_ms": latency_ms, "error": error,
+                                "checked_at": now_iso()})  # fmt: skip
 
     def add_command(self, name: str, args: dict[str, Any] | None = None, who: str | None = None,
                     created_at: str | None = None) -> int:  # fmt: skip
@@ -209,6 +300,62 @@ class MemoryStore:
     def finish_command(self, command_id: int, result: str) -> None:
         with self._lock:
             self.commands[command_id].update(handled_at=now_iso(), result=result[:2000])
+
+    def add_project(self, repo: Repo, **fields: Any) -> int:
+        """What the dashboard does (tests only), with the database's defaults."""
+        with self._lock:
+            self.repos.setdefault(repo.repo_id, _repo_row(repo))
+            pid = self._next("projects")
+            self.project_rows[pid] = {
+                "id": pid, "name": repo.full_name.split("/")[1], "repo_id": repo.repo_id,
+                "branch": repo.default_branch, "python_version": "3.12",
+                "lock_file": "requirements.lock", "server_kind": "asgi", "app_module": "app:app",
+                "health_path": "/health", "public_url": "https://app.example.com",
+                "status": "checking", "status_message": "", **fields}  # fmt: skip
+            return pid
+
+    def _joined(self, row: dict[str, Any]) -> Project:
+        return _project({**row, "github_repos": self.repos.get(row["repo_id"])})
+
+    def projects(self, status: str | None = None) -> list[Project]:
+        with self._lock:
+            rows = sorted(self.project_rows.values(), key=lambda r: r["id"])
+            return [self._joined(r) for r in rows if status is None or r["status"] == status]
+
+    def get_project(self, project_id: int) -> Project | None:
+        with self._lock:
+            row = self.project_rows.get(project_id)
+            return self._joined(row) if row else None
+
+    def set_project_status(self, project_id: int, status: str, message: str) -> None:
+        _check_status(status)
+        with self._lock:
+            self.project_rows[project_id].update(status=status, status_message=message[:1000],
+                                                 checked_at=now_iso())  # fmt: skip
+
+    def replace_repos(self, repos: list[Repo]) -> None:
+        with self._lock:
+            keep = {r.repo_id for r in repos} | {p["repo_id"] for p in self.project_rows.values()}
+            self.repos = {k: v for k, v in self.repos.items() if k in keep}
+            for repo in repos:
+                self.repos[repo.repo_id] = _repo_row(repo)
+
+    def add_raw_event(self, project_id: int, event: dict[str, Any]) -> int:
+        """What the public receiver does (tests only)."""
+        with self._lock:
+            rid = self._next("raw_events")
+            self.raw_events[rid] = {"id": rid, "project_id": project_id,
+                                    "event": copy.deepcopy(event)}  # fmt: skip
+            return rid
+
+    def pending_raw_events(self, limit: int = 20) -> list[RawEvent]:
+        with self._lock:
+            rows = sorted(self.raw_events.values(), key=lambda r: r["id"])[:limit]
+            return [RawEvent(r["id"], r["project_id"], copy.deepcopy(r["event"])) for r in rows]
+
+    def delete_raw_event(self, event_id: int) -> None:
+        with self._lock:
+            self.raw_events.pop(event_id, None)
 
 
 def _command(row: dict[str, Any]) -> Command:
@@ -275,15 +422,16 @@ class SupabaseStore:
             raise StoreError("unexpected reply")
         return rows[0] if rows else None
 
-    def find_incident(self, fingerprint: str) -> Incident | None:
+    def find_incident(self, project_id: int, fingerprint: str) -> Incident | None:
         row = self._one(self._call("GET", "incidents", params={
-            "select": "id,fingerprint,status,event_count,release_sha",
-            "fingerprint": f"eq.{fingerprint}", "limit": "1"}))  # fmt: skip
+            "select": "id,fingerprint,status,event_count,release_sha,project_id",
+            "project_id": f"eq.{int(project_id)}", "fingerprint": f"eq.{fingerprint}",
+            "limit": "1"}))  # fmt: skip
         return _incident(row) if row else None
 
     def get_incident(self, incident_id: int) -> Incident | None:
         row = self._one(self._call("GET", "incidents", params={
-            "select": "id,fingerprint,status,event_count,release_sha",
+            "select": "id,fingerprint,status,event_count,release_sha,project_id",
             "id": f"eq.{int(incident_id)}"}))  # fmt: skip
         return _incident(row) if row else None
 
@@ -324,11 +472,12 @@ class SupabaseStore:
         return len(rows) if isinstance(rows, list) else 0
 
     def add_uptime_check(
-        self, ok: bool, status_code: int | None, latency_ms: int | None, error: str | None
-    ) -> None:
+        self, project_id: int, ok: bool, status_code: int | None, latency_ms: int | None,
+        error: str | None,
+    ) -> None:  # fmt: skip
         self._call("POST", "uptime_checks", prefer="return=minimal", body={
-            "ok": ok, "status_code": status_code, "latency_ms": latency_ms,
-            "error": error[:500] if error else None})  # fmt: skip
+            "project_id": int(project_id), "ok": ok, "status_code": status_code,
+            "latency_ms": latency_ms, "error": error[:500] if error else None})  # fmt: skip
 
     def pending_commands(self, limit: int = 20) -> list[Command]:
         rows = self._call("GET", "commands", params={
@@ -339,4 +488,53 @@ class SupabaseStore:
     def finish_command(self, command_id: int, result: str) -> None:
         self._call("PATCH", "commands", params={"id": f"eq.{int(command_id)}"},
                    body={"handled_at": now_iso(), "result": result[:2000]},
+                   prefer="return=minimal")  # fmt: skip
+
+    def projects(self, status: str | None = None) -> list[Project]:
+        params = {"select": PROJECT_COLUMNS, "order": "id.asc", "limit": "100"}
+        if status is not None:
+            _check_status(status)
+            params["status"] = f"eq.{status}"
+        rows = self._call("GET", "projects", params=params)
+        return [_project(r) for r in rows] if isinstance(rows, list) else []
+
+    def get_project(self, project_id: int) -> Project | None:
+        row = self._one(self._call("GET", "projects", params={
+            "select": PROJECT_COLUMNS, "id": f"eq.{int(project_id)}"}))  # fmt: skip
+        return _project(row) if row else None
+
+    def set_project_status(self, project_id: int, status: str, message: str) -> None:
+        _check_status(status)
+        self._call("PATCH", "projects", params={"id": f"eq.{int(project_id)}"},
+                   body={"status": status, "status_message": message[:1000],
+                         "checked_at": now_iso()}, prefer="return=minimal")  # fmt: skip
+
+    def replace_repos(self, repos: list[Repo]) -> None:
+        """Make `github_repos` match what GitHub reported. A repo a project still uses is kept
+        (the foreign key refuses its removal); the backend marks such a project as an error."""
+        if repos:
+            self._call("POST", "github_repos", body=[_repo_row(r) for r in repos],
+                       params={"on_conflict": "repo_id"},
+                       prefer="resolution=merge-duplicates,return=minimal")  # fmt: skip
+        used = {p.repo_id for p in self.projects()}
+        keep = sorted({r.repo_id for r in repos} | used)
+        listed = ",".join(map(str, keep))
+        params = {"repo_id": f"not.in.({listed})"} if keep else {"repo_id": "gt.0"}
+        self._call("DELETE", "github_repos", params=params, prefer="return=minimal")
+
+    def pending_raw_events(self, limit: int = 20) -> list[RawEvent]:
+        rows = self._call("GET", "raw_events", params={
+            "select": "id,project_id,event", "order": "id.asc",
+            "limit": str(int(limit))})  # fmt: skip
+        if not isinstance(rows, list):
+            return []
+        # A non-object event is handed on as {} so the manager rejects it and it is deleted.
+        return [
+            RawEvent(int(r["id"]), int(r["project_id"]),
+                     r["event"] if isinstance(r.get("event"), dict) else {})
+            for r in rows
+        ]  # fmt: skip
+
+    def delete_raw_event(self, event_id: int) -> None:
+        self._call("DELETE", "raw_events", params={"id": f"eq.{int(event_id)}"},
                    prefer="return=minimal")  # fmt: skip

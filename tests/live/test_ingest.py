@@ -29,6 +29,8 @@ from tracerepro.live.ingest import (
 from tracerepro.live.payload_check import check_payload
 from tracerepro.live.store import MemoryStore
 
+from .test_incidents import demo_store
+
 KEY = "k" * 40
 RELEASE = "0123456789abcdef0123456789abcdef01234567"
 AUTH = {"X-Sentry-Auth": f"Sentry sentry_key={KEY}, sentry_version=7, sentry_client=test/1"}
@@ -141,9 +143,9 @@ def crash(shop: ModuleType, sdk: Capture, kind: str = "discount") -> bytes:
 
 
 def ingest(tmp_path: Path, **kw: Any) -> tuple[TestClient, IncidentManager, MemoryStore]:
-    store = MemoryStore()
+    store = demo_store()
     manager = IncidentManager(store, root=tmp_path / "incidents", background=False)
-    app = create_ingest_app(manager.receive, KEY, clients=TEST_CLIENTS, **kw)
+    app = create_ingest_app(lambda e: manager.receive(e, 1), KEY, clients=TEST_CLIENTS, **kw)
     return TestClient(app), manager, store
 
 
@@ -211,7 +213,8 @@ def test_the_key_and_project_are_checked(shop, sdk, tmp_path):
 
 def test_other_clients_are_refused(tmp_path):
     store = MemoryStore()
-    app = create_ingest_app(IncidentManager(store, root=tmp_path).receive, KEY)
+    manager = IncidentManager(store, root=tmp_path)
+    app = create_ingest_app(lambda e: manager.receive(e, 1), KEY)
     assert TestClient(app).post("/api/1/envelope/", headers=AUTH).status_code == 403
 
 

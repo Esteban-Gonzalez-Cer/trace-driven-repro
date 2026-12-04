@@ -12,7 +12,7 @@ import pytest
 from tracerepro.live import backend
 from tracerepro.live.commands import CommandPoller
 from tracerepro.live.incidents import FixTask, IncidentManager
-from tracerepro.live.store import MemoryStore, Store
+from tracerepro.live.store import MemoryStore, Repo, Store
 
 from .test_sentry_event import SHA, app_frame, event
 
@@ -25,8 +25,15 @@ def steps(store: MemoryStore, incident_id: int = 1) -> list[tuple[str, str]]:
     return [(e["step"], e["state"]) for e in store.events if e["incident_id"] == incident_id]
 
 
+def demo_store() -> MemoryStore:
+    """A store with one project (id 1), as after linking a repository on the dashboard."""
+    store = MemoryStore()
+    store.add_project(Repo(77, "owner/shop", "owner", False, "main", 5))
+    return store
+
+
 def manager(tmp_path: Path, fixer: Any = None, **kw: Any) -> tuple[IncidentManager, MemoryStore]:
-    store = kw.pop("store", None) or MemoryStore()
+    store = kw.pop("store", None) or demo_store()
     return IncidentManager(store, fixer, root=tmp_path, background=False, **kw), store
 
 
@@ -43,7 +50,7 @@ def test_a_new_crash_opens_an_incident_and_runs_a_fix(tmp_path):
         return fixed(task, store)
 
     m, store = manager(tmp_path, fixer)
-    assert m.receive(crash_event()) == "incident 1: new"
+    assert m.receive(crash_event(), 1) == "incident 1: new"
     assert steps(store) == [("detected", "info"), ("fix", "info"), ("fix", "started"),
                             ("sandbox_tests", "succeeded"), ("fix", "succeeded")]  # fmt: skip
     assert store.incidents[1]["status"] == "pr_opened"
@@ -55,8 +62,8 @@ def test_a_new_crash_opens_an_incident_and_runs_a_fix(tmp_path):
 
 def test_a_known_crash_only_counts(tmp_path):
     m, store = manager(tmp_path, fixed)
-    m.receive(crash_event())
-    assert m.receive(crash_event()) == "incident 1: seen again"
+    m.receive(crash_event(), 1)
+    assert m.receive(crash_event(), 1) == "incident 1: seen again"
     assert store.incidents[1]["event_count"] == 2 and len(store.jobs) == 1
 
 
@@ -65,8 +72,8 @@ def test_a_failing_fix_is_not_fixed_and_not_retried(tmp_path):
         raise RuntimeError("the sandbox broke\nbadly")
 
     m, store = manager(tmp_path, broken)
-    m.receive(crash_event())
-    m.receive(crash_event())
+    m.receive(crash_event(), 1)
+    m.receive(crash_event(), 1)
     assert store.incidents[1]["status"] == "not_fixed" and len(store.jobs) == 1
     assert store.events[-1]["message"] == "RuntimeError: the sandbox broke badly"
     assert [j["state"] for j in store.jobs.values()] == ["failed"]
@@ -74,34 +81,34 @@ def test_a_failing_fix_is_not_fixed_and_not_retried(tmp_path):
 
 def test_a_fixer_must_say_how_it_ended(tmp_path):
     m, store = manager(tmp_path, lambda task, store: "done!")
-    m.receive(crash_event())
+    m.receive(crash_event(), 1)
     assert store.incidents[1]["status"] == "not_fixed"
 
 
 def test_the_daily_cap_holds_across_restarts(tmp_path):
     m, store = manager(tmp_path, fixed, max_fixes_per_day=2)
     for name in ("a", "b", "c"):
-        m.receive(crash_event(name))
+        m.receive(crash_event(name), 1)
     assert [r["status"] for r in store.incidents.values()] == ["pr_opened", "pr_opened", "new"]
     assert store.events[-1]["message"] == "the daily cap of 2 fixes is reached"
     again, _ = manager(tmp_path, fixed, max_fixes_per_day=2, store=store)
-    again.receive(crash_event("d"))
+    again.receive(crash_event("d"), 1)
     assert store.incidents[4]["status"] == "new" and len(store.jobs) == 2
 
 
 def test_no_fixer_or_no_release_means_skipped(tmp_path):
     m, store = manager(tmp_path)
-    m.receive(crash_event())
+    m.receive(crash_event(), 1)
     assert store.events[-1]["message"] == "fixing is not set up on this backend"
     m, store = manager(tmp_path / "b", fixed)
-    m.receive(crash_event(release="v1"))
+    m.receive(crash_event(release="v1"), 1)
     assert "no release commit" in store.events[-1]["message"] and not store.jobs
 
 
 def test_a_person_can_retry_a_failed_fix(tmp_path):
     outcomes = iter(["not_fixed", "pr_opened"])
     m, store = manager(tmp_path, lambda task, store: next(outcomes))
-    m.receive(crash_event())
+    m.receive(crash_event(), 1)
     assert store.incidents[1]["status"] == "not_fixed"
     assert m.request_fix(1, who="user-1").startswith("queued as job")
     assert store.incidents[1]["status"] == "pr_opened"
@@ -119,7 +126,7 @@ def test_a_retry_after_a_restart_reads_the_crash_from_disk(tmp_path):
         return next(outcomes)
 
     m, store = manager(tmp_path, fixer)
-    m.receive(crash_event())
+    m.receive(crash_event(), 1)
     restarted, _ = manager(tmp_path, fixer, store=store)
     assert restarted.request_fix(1, who="u").startswith("queued")
     assert seen[1].crash.payload == seen[0].crash.payload
@@ -140,10 +147,10 @@ def test_fixes_run_one_at_a_time_in_order(tmp_path):
         running.remove(task.incident_id)
         return "pr_opened"
 
-    store = MemoryStore()
+    store = demo_store()
     m = IncidentManager(store, slow, root=tmp_path)
     for name in ("a", "b", "c"):
-        m.receive(crash_event(name))
+        m.receive(crash_event(name), 1)
     assert m.request_fix(2, who="u") == "a fix for this incident is already queued or running"
     gate.set()
     for _ in range(100):
@@ -155,16 +162,16 @@ def test_fixes_run_one_at_a_time_in_order(tmp_path):
 
 def test_rejected_events_are_counted(tmp_path):
     m, store = manager(tmp_path)
-    assert m.receive({"exception": {"values": []}}) == "rejected"
+    assert m.receive({"exception": {"values": []}}, 1) == "rejected"
     assert m.rejected == 1 and not store.incidents
 
 
 def test_the_retry_button_reaches_the_manager(tmp_path):
     m, store = manager(tmp_path, lambda task, store: "not_fixed")
-    m.receive(crash_event())
+    m.receive(crash_event(), 1)
     poller = CommandPoller(store, backend.handlers(m))
     store.add_command("retry_fix", {"incident_id": 1}, who="user-1")
-    store.add_command("traffic_start", who="user-1")
+    store.add_command("traffic_start", {"project_id": 1}, who="user-1")
     assert poller.poll_once() == 2
     results = [c["result"] for c in store.commands.values()]
     assert results[0].startswith("queued as job")
@@ -178,10 +185,11 @@ def test_the_retry_button_reaches_the_manager(tmp_path):
         ("retry_fix", {"incident_id": 1, "x": 1}, 0, "refused: retry_fix takes ['incident_id']"),
         ("retry_fix", {"incident_id": True}, 0, "refused: incident_id must be a positive whole"),
         ("retry_fix", {"incident_id": "1"}, 0, "refused: incident_id must be a positive whole"),
-        ("traffic_stop", {"speed": 9}, 0, "refused: traffic_stop takes no arguments"),
+        ("traffic_stop", {"speed": 9}, 0, "refused: traffic_stop takes ['project_id']"),
+        ("traffic_stop", {"project_id": 0}, 0, "refused: project_id must be a positive whole"),
         ("drop_tables", {}, 0, "refused: not a command this backend runs"),
-        ("traffic_stop", {}, 600, "expired: not run"),
-        ("traffic_stop", {}, 0, "failed: RuntimeError: boom"),
+        ("traffic_stop", {"project_id": 1}, 600, "expired: not run"),
+        ("traffic_stop", {"project_id": 1}, 0, "failed: RuntimeError: boom"),
     ],
 )
 def test_commands_are_checked_before_they_run(name, args, age, result):

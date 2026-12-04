@@ -78,8 +78,8 @@ class IncidentManager:
 
     # -- intake ---------------------------------------------------------------------------------
 
-    def receive(self, event: dict[str, Any]) -> str:
-        """One event from the ingest endpoint; returns what happened, for the log."""
+    def receive(self, event: dict[str, Any], project_id: int) -> str:
+        """One event for a project (from the receiver); returns what happened, for the log."""
         try:
             crash = convert(event)
         except EventRejected as exc:
@@ -87,13 +87,14 @@ class IncidentManager:
             log.warning("event rejected: %s", str(exc)[:200])
             return "rejected"
         with self._lock:
-            known = self.store.find_incident(crash.fingerprint)
+            known = self.store.find_incident(project_id, crash.fingerprint)
             if known is not None:
                 self.store.update_incident(
                     known.id, {"event_count": known.event_count + 1, "last_seen": now_iso()}
                 )
                 return f"incident {known.id}: seen again"
             incident = self.store.create_incident({
+                "project_id": project_id,
                 "fingerprint": crash.fingerprint,
                 "exception_type": crash.exception_type,
                 "message": crash.message[:4000],

@@ -34,6 +34,7 @@ class UptimeMonitor:
         self,
         store: Store,
         url: str,
+        project_id: int,
         *,
         interval: float = INTERVAL,
         timeout: float = TIMEOUT,
@@ -41,6 +42,7 @@ class UptimeMonitor:
     ) -> None:
         self.store = store
         self.url = check_health_url(url)
+        self.project_id = project_id
         self.interval = interval
         self._http = httpx.Client(timeout=timeout, follow_redirects=False, transport=transport)
         self.last_ok: bool | None = None
@@ -61,7 +63,8 @@ class UptimeMonitor:
             ok, error = False, type(exc).__name__
         latency = round((time.monotonic() - started) * 1000)
         try:
-            self.store.add_uptime_check(ok, status, latency if status else None, error)
+            self.store.add_uptime_check(self.project_id, ok, status, latency if status else None,
+                                        error)  # fmt: skip
         except Exception as exc:  # the store being down must not stop the monitor
             log.error("uptime: could not store the check: %s", type(exc).__name__)
         if ok != self.last_ok:
