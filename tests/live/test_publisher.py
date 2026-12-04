@@ -1,7 +1,9 @@
 """The live demo's draft-PR publisher against a fake GitHub: no network, no token. Covers the
-rules in `publisher.py`: the owner's fork only, the bug's commit as the base, clean patches
-only, the diff rules re-checked, an always-draft PR, model text made inert, and a token that
-never leaves the request header (no redirects, scrubbed from errors, hidden in reprs)."""
+rules in `publisher.py`: the owner's own demo repository only (not a fork, not renamed or
+archived, with the `tracerepro-demo` topic), the crash's release commit as the parent and only
+when it is in `main`'s history, clean patches only, the diff rules re-checked, an always-draft
+PR, model and app text made inert, and a token that never leaves the request header (no
+redirects, scrubbed from errors, hidden in reprs)."""
 
 import base64
 import http.server
@@ -23,6 +25,7 @@ from tracerepro.live.publisher import (
     Publisher,
     PublishRefused,
     PublishSettings,
+    Replay,
     defuse,
     fenced,
 )
@@ -32,6 +35,8 @@ from ..agent.test_pipeline import CLEAN, FIXTURE, GOLD, REGRESSED, TOY, payload,
 TOKEN = "github_pat_" + "x" * 40
 REPO = "owner/tiny_lib"
 JOB = "0123456789ab"
+RELEASE = "a" * 40  # the commit the crashing app was built from, behind main
+MAIN = "b" * 40  # where main points now
 CHECK = "def test_crash():\n    assert True\n"
 
 
@@ -44,11 +49,17 @@ class Reply(io.BytesIO):
 
 
 class FakeGitHub:
-    """Answers the calls the publisher makes; records every request."""
+    """Answers the calls the publisher makes; records every request. `errors` maps a path
+    prefix to the HTTP status GitHub answers it with."""
 
     def __init__(self, **repo: Any) -> None:
-        self.repo = {"full_name": REPO, "owner": {"login": "owner"}, "fork": True, **repo}
-        self.base_sha = TOY.c_bug
+        self.repo = {
+            "full_name": REPO, "owner": {"login": "owner"}, "fork": False, "archived": False,
+            **repo,
+        }  # fmt: skip
+        self.topics: list[str] = ["fastapi", "tracerepro-demo"]
+        self.compare: dict[str, Any] = {"status": "ahead", "merge_base_commit": {"sha": RELEASE}}
+        self.errors: dict[str, int] = {}
         self.pr: dict[str, Any] = {}
         self.calls: list[tuple[str, str, Any]] = []
         self.headers: list[dict[str, str]] = []
@@ -59,6 +70,15 @@ class FakeGitHub:
         body = json.loads(req.data) if req.data else None  # type: ignore[arg-type]
         self.calls.append((method, path, body))
         self.headers.append(dict(req.header_items()))
+        for prefix, code in self.errors.items():
+            if path.startswith(prefix):
+                raise urllib.error.HTTPError(
+                    url,
+                    code,
+                    "error",
+                    {},
+                    io.BytesIO(b'{"message": "Not Found"}'),  # type: ignore[arg-type]
+                )
         return Reply(json.dumps(self.answer(method, path, body)).encode())
 
     def answer(self, method: str, path: str, body: Any) -> Any:
@@ -67,26 +87,35 @@ class FakeGitHub:
             return {"login": "owner"}
         if path == r:
             return self.repo
-        if path == f"{r}/git/ref/heads/demo-base":
-            return {"object": {"sha": self.base_sha}}
+        if path == f"{r}/topics":
+            return {"names": self.topics}
+        if path == f"{r}/git/ref/heads/main":
+            return {"object": {"sha": MAIN}}
+        if path == f"{r}/compare/{RELEASE}...main?per_page=1":
+            return self.compare
         if path.startswith(f"{r}/contents/"):
-            file = path.removeprefix(f"{r}/contents/").split("?")[0]
+            file, query = path.removeprefix(f"{r}/contents/").split("?")
+            assert query == f"ref={RELEASE}"  # files are read at the release, not at main
             data = (FIXTURE / "buggy" / file).read_bytes()
             return {"type": "file", "content": base64.b64encode(data).decode()}
-        if path == f"{r}/git/commits/{self.base_sha}":
-            return {"tree": {"sha": "t0"}}
+        if path == f"{r}/git/commits/{RELEASE}":
+            return {"sha": RELEASE, "tree": {"sha": "t0"}}
         if method == "POST":
             kind = path.rsplit("/", 1)[-1]
             if kind == "pulls":
                 self.pr = body
                 return {"draft": body["draft"], "html_url": "https://github.com/owner/tiny_lib/pull/1",
-                        "base": {"repo": {"full_name": REPO}}}  # fmt: skip
+                        "base": {"ref": body["base"], "repo": {"full_name": REPO}}}  # fmt: skip
             return {"sha": f"{kind}-sha"}
         raise AssertionError(f"unexpected call {method} {path}")
 
     @property
     def writes(self) -> list[tuple[str, str, Any]]:
         return [c for c in self.calls if c[0] != "GET"]
+
+
+def crash(release: Any = RELEASE) -> dict[str, Any]:
+    return {**payload(), "release": release}
 
 
 def publisher(fake: FakeGitHub) -> Publisher:
@@ -99,9 +128,9 @@ def result(tmp_path: Path, reply: str = GOLD, runs: Any = (CLEAN,)) -> Any:
     return res
 
 
-def test_a_clean_patch_becomes_a_draft_pr_on_the_fork(tmp_path: Path) -> None:
+def test_a_clean_patch_becomes_a_draft_pr_on_the_demo_repo(tmp_path: Path) -> None:
     fake = FakeGitHub()
-    url = publisher(fake).publish(JOB, TOY, result(tmp_path), payload())
+    url = publisher(fake).publish(JOB, TOY, result(tmp_path), crash())
     assert url == "https://github.com/owner/tiny_lib/pull/1"
     assert {path.split("/")[2] for _, path, _ in fake.calls if path.startswith("/repos/")} == {
         "owner"
@@ -114,13 +143,15 @@ def test_a_clean_patch_becomes_a_draft_pr_on_the_fork(tmp_path: Path) -> None:
     blobs = [base64.b64decode(b["content"]).decode() for m, p, b in fake.writes if "blobs" in p]
     assert any("default=0" in text for text in blobs) and CHECK in blobs
     (commit,) = [b for m, p, b in fake.writes if p.endswith("/git/commits")]
-    assert commit["parents"] == [TOY.c_bug] and "AI-generated draft" in commit["message"]
+    assert commit["parents"] == [RELEASE] and "AI-generated draft" in commit["message"]
     (ref,) = [b for m, p, b in fake.writes if p.endswith("/git/refs")]
     assert ref["ref"] == f"refs/heads/tracerepro/{JOB}"
     pr = fake.pr
     assert pr["draft"] is True and pr["maintainer_can_modify"] is False
-    assert (pr["head"], pr["base"]) == (f"tracerepro/{JOB}", "demo-base")
+    assert (pr["head"], pr["base"]) == (f"tracerepro/{JOB}", "main")
     assert "AI-generated draft for human review" in pr["body"]
+    assert "The app's existing tests" in pr["body"] and "library" not in pr["body"]
+    assert "Replayed" not in pr["body"]  # no replay given, none claimed
     assert "The cause is max() on an empty sequence." in pr["body"]
     assert "FILE:" not in pr["body"]  # the edits are in the commit, not the text
     assert all(h["Authorization"] == f"Bearer {TOKEN}" for h in fake.headers)
@@ -129,37 +160,154 @@ def test_a_clean_patch_becomes_a_draft_pr_on_the_fork(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("repo", "why"),
     [
-        ({"fork": False}, "not a fork"),
+        ({"fork": True}, "is a fork"),
+        ({"fork": None}, "is a fork"),
         ({"owner": {"login": "pallets"}}, "does not belong"),
-        ({"full_name": "pallets/tiny_lib"}, "resolves to"),
+        ({"full_name": "owner/other_lib"}, "resolves to"),
         ({"archived": True}, "archived"),
     ],
 )
-def test_anything_but_the_owners_fork_is_refused_before_any_write(
+def test_anything_but_the_owners_demo_repo_is_refused_before_any_write(
     tmp_path: Path, repo: dict[str, Any], why: str
 ) -> None:
     fake = FakeGitHub(**repo)
     with pytest.raises(PublishRefused, match=why):
-        publisher(fake).publish(JOB, TOY, result(tmp_path), payload())
+        publisher(fake).publish(JOB, TOY, result(tmp_path), crash())
+    with pytest.raises(PublishRefused, match=why):
+        publisher(fake).check_target()  # the server's start-up check
     assert fake.writes == []
 
 
-def test_the_base_branch_must_be_at_the_bugs_commit(tmp_path: Path) -> None:
+@pytest.mark.parametrize("topics", [[], ["tracerepro"], ["Tracerepro-Demo-x"], None])
+def test_the_repo_needs_the_demo_topic(tmp_path: Path, topics: Any) -> None:
     fake = FakeGitHub()
-    fake.base_sha = "f" * 40
-    with pytest.raises(PublishRefused, match="not the bug's commit"):
-        publisher(fake).publish(JOB, TOY, result(tmp_path), payload())
+    fake.topics = topics
+    with pytest.raises(PublishRefused, match="topic tracerepro-demo"):
+        publisher(fake).publish(JOB, TOY, result(tmp_path), crash())
     assert fake.writes == []
+
+
+def test_a_renamed_repo_is_refused_even_when_github_would_redirect() -> None:
+    fake = FakeGitHub()
+    fake.errors[f"/repos/{REPO}"] = 301  # GitHub answers a renamed repo's old name with a 301
+    with pytest.raises(GitHubError, match="HTTP 301"):
+        publisher(fake).check_target()
+    assert fake.writes == []
+
+
+@pytest.mark.parametrize(
+    "release",
+    [None, "", "a" * 39, "a" * 41, "A" * 40, "g" * 40, "main", f"{'a' * 40}/../x", 12345],
+)
+def test_the_release_must_be_a_full_sha(tmp_path: Path, release: Any) -> None:
+    fake = FakeGitHub()
+    with pytest.raises(PublishRefused, match="40 hex digits"):
+        publisher(fake).publish(JOB, TOY, result(tmp_path), crash(release))
+    with pytest.raises(PublishRefused, match="40 hex digits"):
+        publisher(fake).check_target(release if release is not None else "x")
+    assert fake.calls == []  # refused before any call
+
+
+def test_the_release_is_required(tmp_path: Path) -> None:
+    fake = FakeGitHub()
+    with pytest.raises(PublishRefused, match="40 hex digits"):
+        publisher(fake).publish(JOB, TOY, result(tmp_path), payload())
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "compare",
+    [
+        {"status": "diverged", "merge_base_commit": {"sha": "c" * 40}},
+        {"status": "behind", "merge_base_commit": {"sha": MAIN}},
+        {"status": "ahead", "merge_base_commit": {"sha": "c" * 40}},
+        {"status": "weird", "merge_base_commit": {"sha": RELEASE}},
+        {},
+    ],
+)
+def test_the_release_must_be_in_mains_history(tmp_path: Path, compare: dict[str, Any]) -> None:
+    fake = FakeGitHub()
+    fake.compare = compare
+    with pytest.raises(PublishRefused, match="history"):
+        publisher(fake).publish(JOB, TOY, result(tmp_path), crash())
+    assert fake.writes == []
+
+
+@pytest.mark.parametrize(
+    ("prefix", "code", "error"),
+    [
+        (f"/repos/{REPO}/compare/", 404, PublishRefused),
+        (f"/repos/{REPO}/git/commits/{RELEASE}", 404, PublishRefused),
+        (f"/repos/{REPO}/git/commits/{RELEASE}", 422, PublishRefused),
+        (f"/repos/{REPO}/compare/", 500, GitHubError),  # not a refusal, but still no write
+    ],
+)
+def test_an_unknown_release_is_refused(
+    tmp_path: Path, prefix: str, code: int, error: type[Exception]
+) -> None:
+    fake = FakeGitHub()
+    fake.errors[prefix] = code
+    with pytest.raises(error):
+        publisher(fake).publish(JOB, TOY, result(tmp_path), crash())
+    assert fake.writes == []
+
+
+def test_the_start_up_check_needs_no_release() -> None:
+    fake = FakeGitHub()
+    target = publisher(fake).check_target()
+    assert (target.repo, target.base, target.base_sha, target.release) == (REPO, "main", MAIN, None)
+    assert not any("compare" in p for _, p, _ in fake.calls)
+
+
+@pytest.mark.parametrize("job", ["0123456789AB", "0123456789a", "0123456789abc", "../x", 12])
+def test_the_job_id_is_strict(tmp_path: Path, job: Any) -> None:
+    fake = FakeGitHub()
+    with pytest.raises(PublishRefused, match="bad job id"):
+        publisher(fake).publish(job, TOY, result(tmp_path), crash())
+    assert fake.calls == []
+
+
+def test_the_replay_result_is_shown_and_inert(tmp_path: Path) -> None:
+    hostile = "ok @someone fixes #7 ```` </details>![x](https://evil.example/p.png)\x07" + "z" * 900
+    fake = FakeGitHub()
+    publisher(fake).publish(JOB, TOY, result(tmp_path), crash(), Replay(200, hostile))
+    body = fake.pr["body"]
+    assert "Replayed the request that crashed against a preview of the fixed app: 200 OK" in body
+    for raw in ("@someone", "#7", "\x07", "z" * 600):
+        assert raw not in body, raw
+    start = body.index("`````text\n")  # a longer fence than the four backticks in the text
+    assert "evil.example" in body[start : body.index("\n`````\n", start)]
+
+
+@pytest.mark.parametrize("status", [99, 600, True, "200"])
+def test_a_replay_status_is_an_http_status(status: Any) -> None:
+    with pytest.raises(ValueError, match="HTTP status"):
+        Replay(status)
+
+
+def test_the_pr_must_come_back_as_a_draft_on_main(tmp_path: Path) -> None:
+    fake = FakeGitHub()
+    answer = fake.answer
+
+    def wrong_base(method: str, path: str, body: Any) -> Any:
+        reply = answer(method, path, body)
+        if path.endswith("/pulls"):
+            reply["base"]["ref"] = "release"
+        return reply
+
+    fake.answer = wrong_base  # type: ignore[method-assign]
+    with pytest.raises(GitHubError, match="not a draft"):
+        publisher(fake).publish(JOB, TOY, result(tmp_path), crash())
 
 
 def test_patches_that_did_not_run_clean_are_not_published(tmp_path: Path) -> None:
     fake = FakeGitHub()
     res = result(tmp_path, runs=(REGRESSED,))
     with pytest.raises(PublishRefused, match="did not run clean"):
-        publisher(fake).publish(JOB, TOY, res, payload())
+        publisher(fake).publish(JOB, TOY, res, crash())
     res.final_diff = None
     with pytest.raises(PublishRefused, match="no patch"):
-        publisher(fake).publish(JOB, TOY, res, payload())
+        publisher(fake).publish(JOB, TOY, res, crash())
     assert fake.calls == []
 
 
@@ -172,7 +320,7 @@ def test_the_diff_rules_are_checked_again(tmp_path: Path) -> None:
         "@@ -1 +1 @@\n-on: push\n+on: pull_request_target\n"
     )
     with pytest.raises(PublishRefused, match="diff rules"):
-        publisher(fake).publish(JOB, TOY, res, payload())
+        publisher(fake).publish(JOB, TOY, res, crash())
     assert fake.writes == []
 
 
@@ -182,7 +330,7 @@ def test_model_text_cannot_mention_link_or_break_out_of_its_block(tmp_path: Path
         "```\n</details>![x](https://evil.example/p.png) [click](https://evil.example)\x07\n"
     )
     fake = FakeGitHub()
-    publisher(fake).publish(JOB, TOY, result(tmp_path, hostile + GOLD), payload())
+    publisher(fake).publish(JOB, TOY, result(tmp_path, hostile + GOLD), crash())
     body = fake.pr["body"]
     for raw in ("@pallets", "@someone", "#123", "werkzeug#9", "GH-4", "\x07"):
         assert raw not in body, raw
@@ -244,7 +392,9 @@ def test_only_github_is_called(api: str) -> None:
         GitHub(TOKEN, api=api)
 
 
-@pytest.mark.parametrize("path", ["user", "//evil.example/x", "/repos/../x"])
+@pytest.mark.parametrize(
+    "path", ["user", "//evil.example/x", "/repos/../x", "/repos/./x", "/repos/..", "/a\\..\\b"]
+)
 def test_odd_api_paths_are_refused(path: str) -> None:
     with pytest.raises(ValueError, match="bad API path"):
         GitHub(TOKEN, opener=FakeGitHub()).request("GET", path)
@@ -260,7 +410,7 @@ def test_settings_come_from_the_env_file(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text(f"GITHUB_DEMO_TOKEN={TOKEN}\nDEMO_REPO={REPO}\n")
     settings = PublishSettings.from_env_file(env)
-    assert (settings.repo, settings.base, settings.token) == (REPO, "demo-base", TOKEN)
+    assert (settings.repo, settings.base, settings.token) == (REPO, "main", TOKEN)
     env.write_text(f"DEMO_REPO={REPO}\n")
     with pytest.raises(SettingMissing, match="GITHUB_DEMO_TOKEN"):
         PublishSettings.from_env_file(env)
