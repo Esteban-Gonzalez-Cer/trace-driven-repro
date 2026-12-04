@@ -18,8 +18,9 @@
 
 The routing tag is removed before the run, so the model sees the payload as the benchmark did.
 With `--publish` (`make demo-serve PUBLISH=1`), a patch that ran clean becomes a draft pull
-request on the owner's fork (`publisher.py`); the server refuses to start if the fork fails its
-checks.
+request on the owner's demo repository, built on the crash's `release` commit (`publisher.py`);
+the server refuses to start if the repository fails its checks (each crash's release is checked
+when its job publishes).
 """
 
 from __future__ import annotations
@@ -198,7 +199,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--max-jobs", type=int, default=MAX_JOBS)
     parser.add_argument(
-        "--publish", action="store_true", help="open a draft PR on DEMO_REPO (the owner's fork)"
+        "--publish", action="store_true", help="open draft PRs on DEMO_REPO (the demo repo)"
     )
     args = parser.parse_args(argv)
     config = load_config(args.config)
@@ -206,9 +207,7 @@ def main(argv: list[str] | None = None) -> None:
     publisher = None
     if args.publish:
         publisher = Publisher(PublishSettings.from_env_file())
-        manifests = [load_manifest(p) for p in config.manifests()]
-        c_bug = manifests[0].c_bug if len(manifests) == 1 else None
-        target = publisher.check_target(c_bug)  # refuse to start rather than fail per job
+        target = publisher.check_target()  # the repository rules: refuse to start, not per job
         print(f"draft PRs go to {target.repo}, base {target.base} at {target.base_sha[:12]}")
     runner = b2_runner(config, publisher)
     service = LiveService(config, secret.encode(), runner, max_jobs=args.max_jobs)
