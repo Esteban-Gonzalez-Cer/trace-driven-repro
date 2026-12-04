@@ -1,21 +1,28 @@
 """The live demo's draft-PR publisher (spec §10, development plan §8.3).
 
-It opens one **draft** pull request on the owner's own fork with the patch, the model's crash
-check as a regression test, and the model's short explanation of the cause. It talks to GitHub's
-REST API with the standard library, and is the only code that holds the token.
+It opens one **draft** pull request on the owner's own demo repository (`bookstore-demo`, a small
+app with planted bugs) with the patch, the model's crash check as a regression test, and the
+model's short explanation of the cause. It talks to GitHub's REST API with the standard library,
+and is the only code that holds the token.
 
 Rules, each checked before anything is written:
 
-- **The owner's fork only.** The configured repository (`DEMO_REPO`) must belong to the token's
-  user and be a fork, and the pull request goes from a new branch of that fork to a branch of
-  the same fork. Its parent (the real project) is never a target, and no other repository is.
-- **The code the patch was made for.** The fork's base branch must point at the bug's `c_bug`
-  commit, and the patch is applied on the host to the files read from that commit, after the
-  harness's diff rules (no workflow, dependency or test-config changes) pass again.
+- **The owner's demo repository only.** The repository must be exactly `DEMO_REPO` (not renamed
+  or moved), belong to the token's user, not be a fork, not be archived, and carry the GitHub
+  topic `tracerepro-demo`, a marker the owner sets by hand. The pull request goes from a new
+  `tracerepro/{job}` branch to `DEMO_BASE` (`main`) of that same repository; no other repository
+  is ever a target.
+- **The code the patch was made for.** A crash event names the commit the running app was built
+  from (`release`). It must be a full 40-hex SHA, exist in the repository and be in the base
+  branch's history (GitHub's compare API says `ahead` or `identical`), so a commit pushed to
+  someone's fork of the public repository, which GitHub also serves by SHA, is never built on.
+  The new commit's parent is that release; the files the patch touches are read from it, the
+  harness's diff rules (no workflow, dependency or test-config changes) pass again, and the patch
+  is applied on the host.
 - **Only clean patches.** A run whose submitted patch did not run clean is not published.
-- **Nothing the model wrote is read as markup or as a command.** The explanation goes into a
-  fenced text block; `@` mentions and `#123` references are broken so no one is notified and no
-  issue is linked, in this repository or upstream. The title and commit message are ours.
+- **Nothing the model or the app wrote is read as markup or as a command.** The explanation and
+  the replayed response go into fenced text blocks; `@` mentions and `#123` references are broken
+  so no one is notified and no issue is linked. The title and commit message are ours.
 - **The token stays here.** It is read from `.env` (never `os.environ`), sent only to
   `api.github.com` (redirects are refused, so it cannot follow one elsewhere), and removed
   from every error message.
@@ -32,6 +39,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -45,13 +53,17 @@ from tracerepro.sandbox.validator import ApplyStatus, apply_patch, validate
 API = "https://api.github.com"
 API_HOST = "api.github.com"
 TOKEN_KEY, REPO_KEY, BASE_KEY = "GITHUB_DEMO_TOKEN", "DEMO_REPO", "DEMO_BASE"
-DEFAULT_BASE = "demo-base"
+DEFAULT_BASE = "main"
+TOPIC = "tracerepro-demo"
 CHECK_PATH = "tests/test_tracerepro_regression.py"
 BRANCH_PREFIX = "tracerepro/"
 EXPLANATION_LIMIT = 1_000
+REPLAY_LIMIT = 500
 TIMEOUT_S = 30
 _REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
 _BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,100}")
+_SHA = re.compile(r"[0-9a-f]{40}")
+_JOB = re.compile(r"[0-9a-f]{12}")
 _ZWSP = "​"  # zero-width space: breaks a mention or a reference without hiding the text
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
@@ -64,6 +76,10 @@ class PublishRefused(RuntimeError):
 
 class GitHubError(RuntimeError):
     """GitHub answered with an error (the token never appears in the message)."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -116,7 +132,13 @@ class GitHub:
         return text.replace(self._token, "<token>") if self._token else text
 
     def request(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> Any:
-        if not path.startswith("/") or "//" in path or ".." in path:
+        segments = path.split("?", 1)[0].split("/")[1:]
+        if (
+            not path.startswith("/")
+            or "//" in path
+            or "\\" in path
+            or any(seg in (".", "..") for seg in segments)
+        ):
             raise ValueError(f"bad API path {path[:80]!r}")
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self._api + path, data=data, method=method)
@@ -134,7 +156,7 @@ class GitHub:
             with contextlib.suppress(ValueError, AttributeError):
                 detail = str(json.loads(exc.read(20_000) or b"{}").get("message", ""))
             raise GitHubError(
-                self.scrub(f"{method} {path}: HTTP {exc.code} {detail}"[:300])
+                self.scrub(f"{method} {path}: HTTP {exc.code} {detail}"[:300]), exc.code
             ) from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise GitHubError(self.scrub(f"{method} {path}: {exc}"[:300])) from None
@@ -189,7 +211,40 @@ def publishable(result: AgentResult) -> str | None:
     return None
 
 
-def pr_body(job: str, manifest: Manifest, result: AgentResult, payload: Mapping[str, Any]) -> str:
+@dataclass(frozen=True)
+class Replay:
+    """The crashing request replayed against a preview of the fixed app: the status code it got
+    and the start of the response body (the app's text, made inert in the PR body)."""
+
+    status: int
+    body: str = ""
+
+    def __post_init__(self) -> None:
+        if type(self.status) is not int or not 100 <= self.status <= 599:
+            raise ValueError("a replay status is an HTTP status code")
+
+    def line(self) -> str:
+        try:
+            phrase = HTTPStatus(self.status).phrase
+        except ValueError:
+            phrase = ""
+        return f"{self.status} {phrase}".strip()
+
+    def text(self) -> str:
+        body = self.body
+        if len(body) > REPLAY_LIMIT:
+            body = body[:REPLAY_LIMIT].rstrip() + " …"
+        return defuse(body)
+
+
+def pr_body(
+    job: str,
+    manifest: Manifest,
+    result: AgentResult,
+    payload: Mapping[str, Any],
+    release: str,
+    replay: Replay | None = None,
+) -> str:
     kind, where = crash_of(payload)
     final = result.attempts[(result.final_from or 1) - 1]
     check = {
@@ -211,18 +266,29 @@ def pr_body(job: str, manifest: Manifest, result: AgentResult, payload: Mapping[
         "",
         "**What was checked before this PR was opened**",
         "",
-        "- The patch passes the harness's diff rules (library source only; at most 3 files and "
+        "- The patch passes the harness's diff rules (source files only; at most 3 files and "
         "40 lines; no tests, configuration, packaging or workflow files).",
-        "- The library's existing tests that passed before still pass with it, in an offline "
-        "sandbox.",
+        "- The app's existing tests that passed before still pass with it, in an offline sandbox.",
         f"- The crash check (`{CHECK_PATH}`) {check}.",
+    ]
+    if replay is not None:
+        lines += [
+            "- Replayed the request that crashed against a preview of the fixed app: "
+            f"{replay.line()}",
+            "",
+            f"**The preview's response** (the app's own text, first {REPLAY_LIMIT} characters):",
+            "",
+            fenced(replay.text() or "(empty)"),
+        ]
+    lines += [
         "",
         "Not checked: whether this is the fix the maintainers would make. No maintainers' test "
         "was run.",
         "",
         "<sub>",
-        f"trace-driven-repro live demo · job `{job}` · bug `{manifest.id}` · Pipeline B2 as "
-        f"measured · {result.tokens_used:,} tokens · attempt {result.final_from}",
+        f"trace-driven-repro live demo · job `{job}` · bug `{manifest.id}` · release "
+        f"`{release[:12]}` · Pipeline B2 as measured · {result.tokens_used:,} tokens · "
+        f"attempt {result.final_from}",
         "</sub>",
     ]
     return "\n".join(lines) + "\n"
@@ -234,8 +300,9 @@ def pr_body(job: str, manifest: Manifest, result: AgentResult, payload: Mapping[
 @dataclass(frozen=True)
 class Target:
     repo: str
-    base: str
-    base_sha: str
+    base: str  # the branch the pull request goes to
+    base_sha: str  # where that branch points now
+    release: str | None = None  # the commit the patch is built on, in the base's history
 
 
 class Publisher:
@@ -243,8 +310,13 @@ class Publisher:
         self.settings = settings
         self.gh = github or GitHub(settings.token)
 
-    def check_target(self, c_bug: str | None = None) -> Target:
-        """The rules on where the PR goes; `PublishRefused` if one fails."""
+    def check_target(self, release_sha: str | None = None) -> Target:
+        """The rules on where the PR goes and what it is built on; `PublishRefused` if one fails.
+        Without a release (the server's start-up check) only the repository rules are checked."""
+        if release_sha is not None and (
+            not isinstance(release_sha, str) or not _SHA.fullmatch(release_sha)
+        ):
+            raise PublishRefused("the crash's release is not a full commit SHA (40 hex digits)")
         user = self.gh.request("GET", "/user")["login"]
         repo = self.gh.request("GET", f"/repos/{self.settings.repo}")
         name = repo["full_name"]
@@ -252,29 +324,53 @@ class Publisher:
             raise PublishRefused(f"{self.settings.repo} resolves to {name} (renamed or moved)")
         if repo["owner"]["login"].lower() != str(user).lower():
             raise PublishRefused(f"{name} does not belong to the token's user")
-        if not repo.get("fork"):
-            raise PublishRefused(f"{name} is not a fork: the demo publishes to a fork only")
-        if repo.get("archived"):
+        if repo.get("fork") is not False:
+            raise PublishRefused(f"{name} is a fork: the demo publishes to its own repository")
+        if repo.get("archived") is not False:
             raise PublishRefused(f"{name} is archived")
+        topics = self.gh.request("GET", f"/repos/{name}/topics").get("names")
+        if not isinstance(topics, list) or TOPIC not in topics:
+            raise PublishRefused(f"{name} does not have the topic {TOPIC}")
         ref = self.gh.request("GET", f"/repos/{name}/git/ref/heads/{quote(self.settings.base)}")
-        sha = ref["object"]["sha"]
-        if c_bug is not None and sha != c_bug:
+        base_sha = ref["object"]["sha"]
+        if release_sha is None:
+            return Target(name, self.settings.base, base_sha)
+        self._in_history(name, release_sha)
+        return Target(name, self.settings.base, base_sha, release_sha)
+
+    def _in_history(self, repo: str, sha: str) -> None:
+        """Refuse unless `sha` is a commit in the base branch's history."""
+        base = quote(self.settings.base)
+        try:
+            found = self.gh.request("GET", f"/repos/{repo}/git/commits/{sha}")
+            compared = self.gh.request("GET", f"/repos/{repo}/compare/{sha}...{base}?per_page=1")
+        except GitHubError as exc:
+            if exc.status in (404, 422):
+                raise PublishRefused(
+                    f"the release {sha[:12]} is not a commit of {repo}:{self.settings.base}"
+                ) from None
+            raise
+        status = compared.get("status")
+        same = (found.get("sha"), compared.get("merge_base_commit", {}).get("sha"))
+        if status not in ("ahead", "identical") or same != (sha, sha):
             raise PublishRefused(
-                f"{name}:{self.settings.base} is at {sha[:12]}, not the bug's commit {c_bug[:12]}"
+                f"the release {sha[:12]} is not in {repo}:{self.settings.base}'s history "
+                f"({str(status)[:20]})"
             )
-        return Target(name, self.settings.base, sha)
 
     def _file(self, target: Target, path: str) -> bytes:
         found = self.gh.request(
-            "GET", f"/repos/{target.repo}/contents/{quote(path)}?ref={target.base_sha}"
+            "GET", f"/repos/{target.repo}/contents/{quote(path)}?ref={target.release}"
         )
         if not isinstance(found, dict) or found.get("type") != "file":
-            raise PublishRefused(f"{path} is not a file at the base commit")
+            raise PublishRefused(f"{path} is not a file at the release commit")
         return base64.b64decode(found["content"])
 
     def patched_files(self, target: Target, diff: str, check: str | None) -> dict[str, bytes]:
-        """New contents of every file the patch touches, made on the host from the base
+        """New contents of every file the patch touches, made on the host from the release
         commit's files, plus the crash check."""
+        if target.release is None:
+            raise PublishRefused("no release commit to build on")
         validation = validate(diff)
         if not validation.ok:
             raise PublishRefused("the patch breaks the diff rules: " + "; ".join(
@@ -290,7 +386,7 @@ class Publisher:
                 dest.write_bytes(self._file(target, f.path))
             applied = apply_patch(ws, diff)
             if applied.status is not ApplyStatus.APPLIED:
-                raise PublishRefused(f"the patch does not apply to the base: {applied.message}")
+                raise PublishRefused(f"the patch does not apply to the release: {applied.message}")
             for f in validation.files:
                 files[f.path] = (ws.repo / f.path).read_bytes()
         if check:
@@ -298,20 +394,30 @@ class Publisher:
         return files
 
     def publish(
-        self, job: str, manifest: Manifest, result: AgentResult, payload: Mapping[str, Any]
+        self,
+        job: str,
+        manifest: Manifest,
+        result: AgentResult,
+        payload: Mapping[str, Any],
+        replay: Replay | None = None,
     ) -> str:
-        """Open the draft PR and return its URL."""
+        """Open the draft PR, built on the crash's `release` commit, and return its URL."""
         reason = publishable(result)
         if reason is not None:
             raise PublishRefused(reason)
         assert result.final_diff is not None
-        if not re.fullmatch(r"[0-9a-f]{12}", job):
+        if not isinstance(job, str) or not _JOB.fullmatch(job):
             raise PublishRefused("bad job id")
-        target = self.check_target(manifest.c_bug)
+        if replay is not None and not isinstance(replay, Replay):
+            raise PublishRefused("bad replay")
+        release = payload.get("release")
+        if not isinstance(release, str) or not _SHA.fullmatch(release):
+            raise PublishRefused("the crash's release is not a full commit SHA (40 hex digits)")
+        target = self.check_target(release)
         files = self.patched_files(target, result.final_diff, result.check)
         kind, where = crash_of(payload)
         r = f"/repos/{target.repo}"
-        base_tree = self.gh.request("GET", f"{r}/git/commits/{target.base_sha}")["tree"]["sha"]
+        base_tree = self.gh.request("GET", f"{r}/git/commits/{release}")["tree"]["sha"]
         tree = [
             {"path": path, "mode": "100644", "type": "blob", "sha": self.gh.request(
                 "POST", f"{r}/git/blobs",
@@ -321,11 +427,12 @@ class Publisher:
         new_tree = self.gh.request("POST", f"{r}/git/trees", {"base_tree": base_tree, "tree": tree})
         message = (
             f"Fix {kind} at {where} (AI-generated draft)\n\n"
-            f"trace-driven-repro live demo, job {job}. For human review; not merged.\n"
+            f"trace-driven-repro live demo, job {job}, built on release {release[:12]}. "
+            "For human review; not merged.\n"
         )
         commit = self.gh.request(
             "POST", f"{r}/git/commits",
-            {"message": message, "tree": new_tree["sha"], "parents": [target.base_sha]},
+            {"message": message, "tree": new_tree["sha"], "parents": [release]},
         )  # fmt: skip
         branch = f"{BRANCH_PREFIX}{job}"
         self.gh.request(
@@ -335,12 +442,18 @@ class Publisher:
             "title": f"[AI draft] Fix {kind} in {manifest.id}",
             "head": branch,
             "base": target.base,
-            "body": pr_body(job, manifest, result, payload),
+            "body": pr_body(job, manifest, result, payload, release, replay),
             "draft": True,
             "maintainer_can_modify": False,
         })  # fmt: skip
-        if not pr.get("draft") or pr["base"]["repo"]["full_name"].lower() != target.repo.lower():
+        base = pr.get("base") or {}
+        if (
+            pr.get("draft") is not True
+            or str((base.get("repo") or {}).get("full_name", "")).lower() != target.repo.lower()
+            or base.get("ref") != target.base
+        ):
             raise GitHubError(
-                f"the pull request {pr.get('html_url')} is not a draft on {target.repo}"
+                f"the pull request {pr.get('html_url')} is not a draft on {target.repo}:"
+                f"{target.base}"
             )
         return str(pr["html_url"])
