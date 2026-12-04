@@ -4,7 +4,7 @@
  * leaves it out (the build is checked for that).
  */
 import type { FixJob, IncidentEvent, UptimeCheck } from "../types";
-import { fakeBackend, incident, type FakeBackend } from "./fakeBackend";
+import { fakeBackend, incident, project, repo, type FakeBackend } from "./fakeBackend";
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 
@@ -13,6 +13,7 @@ function uptime(): UptimeCheck[] {
     const ok = !(i >= 52 && i <= 54);
     return {
       id: i + 1,
+      project_id: 1,
       checked_at: new Date(Date.now() - (90 - i) * 10_000).toISOString(),
       ok,
       status_code: ok ? 200 : null,
@@ -92,6 +93,13 @@ export function sampleBackend(): FakeBackend {
   const backend = fakeBackend({
     session: { email: "owner@example.com" },
     allowed: true,
+    projects: [
+      project(),
+      project({ id: 2, name: "notes-api", repo_id: 78, status: "error", app_module: "notes.app:app", server_kind: "wsgi",
+        public_url: "https://notes.example.com", status_message: "requirements.lock must pin gunicorn",
+        repo: { full_name: "owner/notes-api", private: true, default_branch: "main" } }),
+    ],
+    repos: [repo(), repo({ repo_id: 78, full_name: "owner/notes-api", private: true }), repo({ repo_id: 79, full_name: "owner/blog" })],
     uptime: uptime(),
     fixesToday: 2,
     events: EVENTS,

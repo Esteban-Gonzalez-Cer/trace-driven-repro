@@ -1,9 +1,13 @@
-/** The page's two public settings, checked before anything else runs. */
+/** The page's public settings, checked before anything else runs. */
 
 export interface Config {
   url: string;
   key: string;
+  /** The GitHub App's short name (github.com/apps/<slug>); public. Null when not set. */
+  appSlug: string | null;
 }
+
+const SLUG = /^[a-z0-9][a-z0-9-]{0,33}$/;
 
 const PROJECT = /^https:\/\/[a-z0-9]{8,40}\.supabase\.co$/;
 const LOCAL = /^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}$/;
@@ -23,5 +27,9 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   if (!key.startsWith("sb_publishable_")) {
     throw new ConfigError("VITE_SUPABASE_PUBLISHABLE_KEY must be a publishable key (sb_publishable_…)");
   }
-  return { url, key };
+  const slug = (env.VITE_GITHUB_APP_SLUG ?? "").trim();
+  if (slug && !SLUG.test(slug)) {
+    throw new ConfigError("VITE_GITHUB_APP_SLUG must be the App's short name, as in github.com/apps/<name>");
+  }
+  return { url, key, appSlug: slug || null };
 }

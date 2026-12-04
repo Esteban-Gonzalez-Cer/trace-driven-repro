@@ -13,9 +13,8 @@ export function Layout() {
         </div>
         <nav>
           <NavLink to="/" end>
-            Overview
+            Projects
           </NavLink>
-          <NavLink to="/incidents">Incidents</NavLink>
         </nav>
         <div className="who">
           <span className="muted">{email}</span>

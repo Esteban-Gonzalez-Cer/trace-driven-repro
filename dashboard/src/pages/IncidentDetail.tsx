@@ -10,6 +10,7 @@ import { Timeline } from "../components/Timeline";
 import { ago, safePrUrl } from "../format";
 import type { IncidentEvent } from "../types";
 import { usePoll } from "../usePoll";
+import { useProject } from "./ProjectShell";
 
 interface CrashSummary {
   exception?: string;
@@ -25,7 +26,8 @@ function crashOf(events: IncidentEvent[]): CrashSummary | null {
 }
 
 export function IncidentDetail() {
-  const id = Number(useParams().id);
+  const { project } = useProject();
+  const id = Number(useParams().incidentId);
   const backend = useBackend();
   const incident = usePoll(() => backend.incident(id), 0, [id]);
   const job = usePoll(() => backend.latestJob(id), 0, [id]);
@@ -55,7 +57,9 @@ export function IncidentDetail() {
   if (!Number.isInteger(id) || id < 1) return <Notice kind="error">No such incident.</Notice>;
   const row = incident.data;
   if (incident.error || error) return <Notice kind="error">Could not load the incident: {incident.error ?? error}</Notice>;
-  if (!row) return <p className="muted">{incident.loaded ? "No such incident." : "Loading…"}</p>;
+  if (!row || row.project_id !== project.id) {
+    return <p className="muted">{incident.loaded ? "No such incident." : "Loading…"}</p>;
+  }
 
   const crash = crashOf(events);
   const fix = job.data;
@@ -64,7 +68,7 @@ export function IncidentDetail() {
   return (
     <div className="stack-lg">
       <p>
-        <Link to="/incidents">← Incidents</Link>
+        <Link to={`/projects/${project.id}/incidents`}>← Incidents</Link>
       </p>
       <div className="row spread">
         <div>

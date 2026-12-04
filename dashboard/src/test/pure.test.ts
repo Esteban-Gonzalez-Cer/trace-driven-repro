@@ -11,7 +11,17 @@ describe("readConfig", () => {
     expect(readConfig({ VITE_SUPABASE_URL: `${URL}/`, VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_x" })).toEqual({
       url: URL,
       key: "sb_publishable_x",
+      appSlug: null,
     });
+    expect(
+      readConfig({ VITE_SUPABASE_URL: URL, VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_x", VITE_GITHUB_APP_SLUG: "my-app" }).appSlug,
+    ).toBe("my-app");
+  });
+
+  it.each(["My App", "../x", "a/b", "x".repeat(40)])("refuses the App name %s", (slug) => {
+    expect(() =>
+      readConfig({ VITE_SUPABASE_URL: URL, VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_x", VITE_GITHUB_APP_SLUG: slug }),
+    ).toThrow(/VITE_GITHUB_APP_SLUG/);
   });
 
   it.each([

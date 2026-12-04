@@ -9,7 +9,8 @@ const RULES = [
   [/SUPABASE_SECRET_KEY|SERVICE_ROLE_KEY/, "the name of a server-side secret"],
   [/gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/, "a GitHub token"],
   [/sk-ant-[A-Za-z0-9_-]{10,}/, "an Anthropic key"],
-  [/DEMO_INGEST_KEY|DEMO_WEBHOOK_SECRET|GITHUB_DEMO_TOKEN/, "the name of a backend secret"],
+  [/DEMO_INGEST_KEY|DEMO_WEBHOOK_SECRET|GITHUB_DEMO_TOKEN|GITHUB_APP_KEY_FILE/, "the name of a backend secret"],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, "a private key (the GitHub App's stays on the Mac)"],
   [/not connected to Supabase/, "the development-only sample data (src/test/sample.ts)"],
 ];
 
