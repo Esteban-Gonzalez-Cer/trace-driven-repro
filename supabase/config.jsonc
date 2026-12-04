@@ -468,6 +468,13 @@
     }
   },
 
+  // The public crash receiver: apps' Sentry SDKs send a DSN key, not a Supabase token.
+  "functions": {
+    "ingest": {
+      "verify_jwt": false
+    }
+  },
+
   "edge_runtime": {
     "enabled": true,
     // Supported request policies: `oneshot`, `per_worker`.
