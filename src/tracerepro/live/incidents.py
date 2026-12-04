@@ -42,6 +42,7 @@ class FixTask:
     job_id: int
     crash: Crash
     folder: Path
+    project_id: int = 0
 
 
 # Runs one fix (S4): writes its own timeline steps to the store and returns the incident's final
@@ -163,7 +164,8 @@ class IncidentManager:
                 self.store.add_event(incident_id, "fix", "skipped", reason or "")
                 return f"skipped: {reason}"
             job_id = self.store.create_fix_job(incident_id)
-            task = FixTask(incident_id, job_id, crash, self.root / str(incident_id) / str(job_id))
+            task = FixTask(incident_id, job_id, crash, self.root / str(incident_id) / str(job_id),
+                           incident.project_id)  # fmt: skip
             self._queue.append(task)
             message = "queued" if who is None else "queued again on request"
             self.store.add_event(incident_id, "fix", "info", message,

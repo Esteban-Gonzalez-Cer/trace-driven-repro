@@ -81,3 +81,20 @@ def test_tag_version_is_the_newest_reachable_release(upstream: tuple[Path, str])
     git(repo, "tag", "1.10.0")
     assert tag_version(repo / ".git", first) == "1.2.0"  # the later tag is not reachable
     assert tag_version(repo / ".git", second) == "1.10.0"  # version order, not text order
+
+
+def test_a_token_goes_to_git_through_the_environment_and_never_into_errors(tmp_path):
+    from tracerepro.dataset.repo import RepoError, _git, github_auth_env
+
+    token = "ghs_" + "s" * 36
+    env = github_auth_env(token)
+    assert env["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraHeader"
+    assert (
+        env["GIT_CONFIG_KEY_1"] == "http.followRedirects" and env["GIT_CONFIG_VALUE_1"] == "false"
+    )
+    assert token not in env["GIT_CONFIG_VALUE_0"]  # base64 inside a header, not the raw token
+    with pytest.raises(RepoError) as info:
+        _git(["clone", "--bare", str(tmp_path / "missing"), str(tmp_path / "x.git")], env=env)
+    assert token not in str(info.value) and env["GIT_CONFIG_VALUE_0"] not in str(info.value)
+    with pytest.raises(ValueError):
+        github_auth_env("two words")

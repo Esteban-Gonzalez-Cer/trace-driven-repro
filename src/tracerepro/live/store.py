@@ -77,6 +77,7 @@ class Project:
     health_path: str
     public_url: str
     status: str
+    updated_at: str = ""  # when it was last changed; a check's result is kept only if unchanged
 
 
 @dataclass(frozen=True)
@@ -127,7 +128,9 @@ class Store(Protocol):
     def finish_command(self, command_id: int, result: str) -> None: ...
     def projects(self, status: str | None = None) -> list[Project]: ...
     def get_project(self, project_id: int) -> Project | None: ...
-    def set_project_status(self, project_id: int, status: str, message: str) -> None: ...
+    def set_project_status(
+        self, project_id: int, status: str, message: str, *, if_updated_at: str | None = None
+    ) -> None: ...
     def replace_repos(self, repos: list[Repo]) -> None: ...
     def pending_raw_events(self, limit: int = 20) -> list[RawEvent]: ...
     def delete_raw_event(self, event_id: int) -> None: ...
@@ -156,7 +159,7 @@ def _incident(row: dict[str, Any]) -> Incident:
 
 PROJECT_COLUMNS = (
     "id,name,repo_id,branch,python_version,lock_file,server_kind,app_module,health_path,"
-    "public_url,status,github_repos(full_name,installation_id,private)"
+    "public_url,status,updated_at,github_repos(full_name,installation_id,private)"
 )
 
 
@@ -170,7 +173,7 @@ def _project(row: dict[str, Any]) -> Project:
         python_version=str(row["python_version"]), lock_file=str(row["lock_file"]),
         server_kind=str(row["server_kind"]), app_module=str(row["app_module"]),
         health_path=str(row["health_path"]), public_url=str(row["public_url"]),
-        status=str(row["status"]),
+        status=str(row["status"]), updated_at=str(row.get("updated_at") or ""),
     )  # fmt: skip
 
 
@@ -311,7 +314,8 @@ class MemoryStore:
                 "branch": repo.default_branch, "python_version": "3.12",
                 "lock_file": "requirements.lock", "server_kind": "asgi", "app_module": "app:app",
                 "health_path": "/health", "public_url": "https://app.example.com",
-                "status": "checking", "status_message": "", **fields}  # fmt: skip
+                "status": "checking", "status_message": "", "updated_at": now_iso(),
+                **fields}  # fmt: skip
             return pid
 
     def _joined(self, row: dict[str, Any]) -> Project:
@@ -327,11 +331,21 @@ class MemoryStore:
             row = self.project_rows.get(project_id)
             return self._joined(row) if row else None
 
-    def set_project_status(self, project_id: int, status: str, message: str) -> None:
+    def set_project_status(
+        self, project_id: int, status: str, message: str, *, if_updated_at: str | None = None
+    ) -> None:
         _check_status(status)
         with self._lock:
-            self.project_rows[project_id].update(status=status, status_message=message[:1000],
-                                                 checked_at=now_iso())  # fmt: skip
+            row = self.project_rows.get(project_id)
+            edited = (
+                if_updated_at is not None
+                and row is not None
+                and row.get("updated_at") != if_updated_at
+            )
+            if row is None or edited:
+                return  # deleted or edited since it was read: its new check decides
+            row.update(status=status, status_message=message[:1000], checked_at=now_iso(),
+                       updated_at=now_iso())  # fmt: skip
 
     def replace_repos(self, repos: list[Repo]) -> None:
         with self._lock:
@@ -503,9 +517,16 @@ class SupabaseStore:
             "select": PROJECT_COLUMNS, "id": f"eq.{int(project_id)}"}))  # fmt: skip
         return _project(row) if row else None
 
-    def set_project_status(self, project_id: int, status: str, message: str) -> None:
+    def set_project_status(
+        self, project_id: int, status: str, message: str, *, if_updated_at: str | None = None
+    ) -> None:
+        """Set a checked project's status; with `if_updated_at`, only if nobody edited it since
+        (an edit sends it back to "checking", and that newer check decides)."""
         _check_status(status)
-        self._call("PATCH", "projects", params={"id": f"eq.{int(project_id)}"},
+        params = {"id": f"eq.{int(project_id)}"}
+        if if_updated_at:
+            params["updated_at"] = f"eq.{if_updated_at}"
+        self._call("PATCH", "projects", params=params,
                    body={"status": status, "status_message": message[:1000],
                          "checked_at": now_iso()}, prefer="return=minimal")  # fmt: skip
 

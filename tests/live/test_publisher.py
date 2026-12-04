@@ -1,9 +1,9 @@
 """The live demo's draft-PR publisher against a fake GitHub: no network, no token. Covers the
-rules in `publisher.py`: the owner's own demo repository only (not a fork, not renamed or
-archived, with the `tracerepro-demo` topic), the crash's release commit as the parent and only
-when it is in `main`'s history, clean patches only, the diff rules re-checked, an always-draft
-PR, model and app text made inert, and a token that never leaves the request header (no
-redirects, scrubbed from errors, hidden in reprs)."""
+rules in `publisher.py`: the project's repository only, looked up by GitHub's number (owned by
+the owner's personal account, not a fork, not renamed or archived), the crash's release commit
+as the parent and only when it is in the branch's history, clean patches only, the diff rules
+re-checked, an always-draft PR, model and app text made inert, and a token that never leaves the
+request header (no redirects, scrubbed from errors, hidden in reprs)."""
 
 import base64
 import http.server
@@ -17,15 +17,14 @@ from typing import Any
 
 import pytest
 
-from tracerepro.live.env_file import SettingMissing
 from tracerepro.live.publisher import (
     CHECK_PATH,
     GitHub,
     GitHubError,
     Publisher,
     PublishRefused,
-    PublishSettings,
     Replay,
+    RepoTarget,
     defuse,
     fenced,
 )
@@ -34,6 +33,7 @@ from ..agent.test_pipeline import CLEAN, FIXTURE, GOLD, REGRESSED, TOY, payload,
 
 TOKEN = "github_pat_" + "x" * 40
 REPO = "owner/tiny_lib"
+REPO_ID = 4242
 JOB = "0123456789ab"
 RELEASE = "a" * 40  # the commit the crashing app was built from, behind main
 MAIN = "b" * 40  # where main points now
@@ -54,10 +54,9 @@ class FakeGitHub:
 
     def __init__(self, **repo: Any) -> None:
         self.repo = {
-            "full_name": REPO, "owner": {"login": "owner"}, "fork": False, "archived": False,
-            **repo,
+            "id": REPO_ID, "full_name": REPO, "owner": {"login": "owner", "type": "User"},
+            "fork": False, "archived": False, **repo,
         }  # fmt: skip
-        self.topics: list[str] = ["fastapi", "tracerepro-demo"]
         self.compare: dict[str, Any] = {"status": "ahead", "merge_base_commit": {"sha": RELEASE}}
         self.errors: dict[str, int] = {}
         self.pr: dict[str, Any] = {}
@@ -83,12 +82,8 @@ class FakeGitHub:
 
     def answer(self, method: str, path: str, body: Any) -> Any:
         r = f"/repos/{REPO}"
-        if path == "/user":
-            return {"login": "owner"}
-        if path == r:
+        if path == f"/repositories/{REPO_ID}":
             return self.repo
-        if path == f"{r}/topics":
-            return {"names": self.topics}
         if path == f"{r}/git/ref/heads/main":
             return {"object": {"sha": MAIN}}
         if path == f"{r}/compare/{RELEASE}...main?per_page=1":
@@ -119,7 +114,7 @@ def crash(release: Any = RELEASE) -> dict[str, Any]:
 
 
 def publisher(fake: FakeGitHub) -> Publisher:
-    return Publisher(PublishSettings(REPO, token=TOKEN), GitHub(TOKEN, opener=fake))
+    return Publisher(RepoTarget(REPO_ID, REPO, "main", "owner"), GitHub(TOKEN, opener=fake))
 
 
 def result(tmp_path: Path, reply: str = GOLD, runs: Any = (CLEAN,)) -> Any:
@@ -162,34 +157,35 @@ def test_a_clean_patch_becomes_a_draft_pr_on_the_demo_repo(tmp_path: Path) -> No
     [
         ({"fork": True}, "is a fork"),
         ({"fork": None}, "is a fork"),
-        ({"owner": {"login": "pallets"}}, "does not belong"),
-        ({"full_name": "owner/other_lib"}, "resolves to"),
+        ({"owner": {"login": "pallets", "type": "User"}}, "does not belong"),
+        ({"owner": {"login": "owner", "type": "Organization"}}, "does not belong"),
+        ({"owner": {"login": "owner"}}, "does not belong"),
+        ({"full_name": "owner/other_lib"}, "renamed or moved"),
+        ({"id": 1}, "renamed or moved"),
         ({"archived": True}, "archived"),
     ],
 )
-def test_anything_but_the_owners_demo_repo_is_refused_before_any_write(
+def test_anything_but_the_owners_own_repo_is_refused_before_any_write(
     tmp_path: Path, repo: dict[str, Any], why: str
 ) -> None:
     fake = FakeGitHub(**repo)
     with pytest.raises(PublishRefused, match=why):
         publisher(fake).publish(JOB, TOY, result(tmp_path), crash())
     with pytest.raises(PublishRefused, match=why):
-        publisher(fake).check_target()  # the server's start-up check
+        publisher(fake).check_target()  # the repository rules alone
     assert fake.writes == []
 
 
-@pytest.mark.parametrize("topics", [[], ["tracerepro"], ["Tracerepro-Demo-x"], None])
-def test_the_repo_needs_the_demo_topic(tmp_path: Path, topics: Any) -> None:
+def test_the_repo_is_looked_up_by_number_not_by_name() -> None:
     fake = FakeGitHub()
-    fake.topics = topics
-    with pytest.raises(PublishRefused, match="topic tracerepro-demo"):
-        publisher(fake).publish(JOB, TOY, result(tmp_path), crash())
-    assert fake.writes == []
+    publisher(fake).check_target()
+    assert fake.calls[0][1] == f"/repositories/{REPO_ID}"
+    assert not any(p in ("/user", f"/repos/{REPO}") for _, p, _ in fake.calls)
 
 
-def test_a_renamed_repo_is_refused_even_when_github_would_redirect() -> None:
+def test_a_redirect_from_github_is_an_error_not_followed() -> None:
     fake = FakeGitHub()
-    fake.errors[f"/repos/{REPO}"] = 301  # GitHub answers a renamed repo's old name with a 301
+    fake.errors[f"/repositories/{REPO_ID}"] = 301
     with pytest.raises(GitHubError, match="HTTP 301"):
         publisher(fake).check_target()
     assert fake.writes == []
@@ -352,7 +348,25 @@ def test_the_token_never_appears_in_errors_or_reprs() -> None:
     with pytest.raises(GitHubError) as info:
         gh.request("GET", "/user")
     assert TOKEN not in str(info.value) and "<token>" in str(info.value)
-    assert TOKEN not in repr(gh) and TOKEN not in repr(PublishSettings(REPO, token=TOKEN))
+    assert TOKEN not in repr(gh)
+
+
+def test_a_token_function_is_called_per_request_and_scrubbed() -> None:
+    tokens = iter(["ghs_" + "a" * 36, "ghs_" + "b" * 36])
+    seen: list[str] = []
+
+    def failing(req: urllib.request.Request, timeout: float = 0) -> Reply:
+        auth = dict(req.header_items())["Authorization"]
+        seen.append(auth)
+        body = io.BytesIO(json.dumps({"message": f"bad {auth}"}).encode())
+        raise urllib.error.HTTPError(req.full_url, 401, "no", {}, body)  # type: ignore[arg-type]
+
+    gh = GitHub(lambda: next(tokens), opener=failing)
+    for _ in range(2):
+        with pytest.raises(GitHubError) as info:
+            gh.request("GET", "/x")
+        assert "ghs_" not in str(info.value)
+    assert seen == ["Bearer ghs_" + "a" * 36, "Bearer ghs_" + "b" * 36]
 
 
 def test_redirects_are_never_followed() -> None:
@@ -401,42 +415,29 @@ def test_odd_api_paths_are_refused(path: str) -> None:
 
 
 @pytest.mark.parametrize("repo", ["../x", "owner/../x", "a/b/c", "owner", "own er/x"])
-def test_the_repo_setting_must_be_owner_slash_name(repo: str) -> None:
+def test_the_target_must_be_owner_slash_name(repo: str) -> None:
     with pytest.raises(ValueError, match="owner/name"):
-        PublishSettings(repo, token=TOKEN)
+        RepoTarget(REPO_ID, repo, "main", "owner")
 
 
-def test_settings_come_from_the_env_file(tmp_path: Path) -> None:
-    env = tmp_path / ".env"
-    env.write_text(f"GITHUB_DEMO_TOKEN={TOKEN}\nDEMO_REPO={REPO}\n")
-    settings = PublishSettings.from_env_file(env)
-    assert (settings.repo, settings.base, settings.token) == (REPO, "main", TOKEN)
-    env.write_text(f"DEMO_REPO={REPO}\n")
-    with pytest.raises(SettingMissing, match="GITHUB_DEMO_TOKEN"):
-        PublishSettings.from_env_file(env)
+@pytest.mark.parametrize(
+    ("repo_id", "base", "owner"),
+    [(0, "main", "owner"), (True, "main", "owner"), (1, "../x", "owner"), (1, "main", "a b")],
+)
+def test_the_target_is_checked(repo_id: Any, base: str, owner: str) -> None:
+    with pytest.raises(ValueError):
+        RepoTarget(repo_id, REPO, base, owner)
 
 
 # --- the server's runner ------------------------------------------------------------------
 
 
-def test_the_runner_publishes_or_reports_why_not(tmp_path: Path, monkeypatch: Any) -> None:
+def test_the_webhook_runner_only_summarizes(tmp_path: Path, monkeypatch: Any) -> None:
     from tracerepro.live import server
     from tracerepro.live.jobs import Job
 
     res = result(tmp_path)
     monkeypatch.setattr(server, "run_job", lambda *a, **k: res)
-
-    class Fake:
-        def __init__(self, outcome: Any) -> None:
-            self.outcome = outcome
-
-        def publish(self, *args: Any) -> str:
-            if isinstance(self.outcome, Exception):
-                raise self.outcome
-            return str(self.outcome)
-
     job = Job.new(TOY.id, tmp_path)
-    ok = server.b2_runner(None, Fake("u"))  # type: ignore[arg-type]
-    assert ok(job, TOY, payload())["pr"] == "u"
-    refused = server.b2_runner(None, Fake(PublishRefused("not a fork")))  # type: ignore[arg-type]
-    assert refused(job, TOY, payload())["publish"] == "not published: not a fork"
+    summary = server.b2_runner(None)(job, TOY, payload())  # type: ignore[arg-type]
+    assert "pr" not in summary and "publish" not in summary
