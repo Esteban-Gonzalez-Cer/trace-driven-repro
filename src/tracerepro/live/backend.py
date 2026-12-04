@@ -11,8 +11,10 @@ With the GitHub App set up (`GITHUB_APP_ID`, `GITHUB_APP_KEY_FILE`, `GITHUB_OWNE
 docs/demo/PROJECTS.md) it also lists the owner's repositories on request (`sync_repos`), checks
 new and edited projects, and fixes and publishes per project. Every ready project's deployed
 server is health-checked.
-For an app on this Mac, `--local-ingest --project-id N` also listens on 127.0.0.1 (DSN
-`http://<DEMO_INGEST_KEY>@127.0.0.1:8765/<N>`) and `--health-url` checks its /health.
+For the demo app on this Mac (`make demo-backend PROJECT=N`), `--project-id N --health-url ...`
+checks its /health and runs the dashboard's traffic simulator against it (live/traffic.py);
+`--local-ingest` also takes its crash reports on 127.0.0.1 (DSN
+`http://<DEMO_INGEST_KEY>@127.0.0.1:8765/<N>`), for a try without the public receiver.
 Without `--fix`, a new incident's fix is recorded as skipped.
 """
 
@@ -41,6 +43,7 @@ from tracerepro.live.ingest import INGEST_KEY, MIN_KEY, create_ingest_app
 from tracerepro.live.raw_events import RawEventPoller
 from tracerepro.live.server import DEMO_CONFIG, HOST, PORT
 from tracerepro.live.store import MemoryStore, Store, SupabaseStore
+from tracerepro.live.traffic import ONLY_HERE, TrafficSimulator
 from tracerepro.live.uptime import PublicUptime, UptimeMonitor
 
 HEALTH_URL = "http://127.0.0.1:8100/health"
@@ -54,20 +57,23 @@ def load_app(path: Path = ENV_FILE) -> GitHubApp | None:
 
 
 def handlers(
-    manager: IncidentManager, store: Store, app: GitHubApp | None, traffic: Any = None
+    manager: IncidentManager,
+    store: Store,
+    app: GitHubApp | None,
+    traffic: TrafficSimulator | None = None,
 ) -> dict[str, Any]:
     def retry_fix(args: dict[str, Any], who: str | None) -> str:
         return manager.request_fix(int(args["incident_id"]), who=who or "unknown user")
 
     def traffic_start(args: dict[str, Any], who: str | None) -> str:
         if traffic is None:
-            return "the traffic simulator runs only for the demo app on this Mac"
-        return str(traffic.start(int(args["project_id"])))
+            return ONLY_HERE
+        return traffic.start(int(args["project_id"]))
 
     def traffic_stop(args: dict[str, Any], who: str | None) -> str:
         if traffic is None:
-            return "the traffic simulator runs only for the demo app on this Mac"
-        return str(traffic.stop(int(args["project_id"])))
+            return ONLY_HERE
+        return traffic.stop(int(args["project_id"]))
 
     def sync(args: dict[str, Any], who: str | None) -> str:
         if app is None:
@@ -119,9 +125,10 @@ def main(argv: list[str] | None = None) -> None:
     manager = IncidentManager(store, fixer, max_fixes_per_day=args.max_fixes_per_day)
     stop = threading.Event()
     local = frozenset({args.project_id}) if args.health_url else frozenset()
+    traffic = TrafficSimulator(args.health_url, args.project_id) if args.health_url else None
     workers: list[Any] = [
         RawEventPoller(store, manager),
-        CommandPoller(store, handlers(manager, store, app)),
+        CommandPoller(store, handlers(manager, store, app, traffic)),
         PublicUptime(store, skip=local),
     ]
     if app is not None:

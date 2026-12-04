@@ -70,7 +70,8 @@ export-results:
 	uv run python -m tracerepro.analysis.export $(RUN)
 
 # Live demo (docs/DEMO.md). demo-serve needs DEMO_WEBHOOK_SECRET in .env and the bug's image
-# built. demo-backend PUBLISH=1 needs the GitHub App (docs/demo/PROJECTS.md) and opens draft PRs.
+# built. demo-backend PUBLISH=1 needs the GitHub App (docs/demo/PROJECTS.md) and opens draft PRs;
+# PROJECT=N watches project N's copy on this Mac (HEALTH, default :8100) and runs its traffic.
 demo-serve:
 	uv run python -m tracerepro.live.server
 
@@ -78,4 +79,5 @@ demo-send:
 	uv run python scripts/demo-send.py --wait
 
 demo-backend:
-	uv run python -m tracerepro.live.backend $(if $(MEMORY),--memory,) $(if $(FIX),--fix,) $(if $(PUBLISH),--publish,)
+	uv run python -m tracerepro.live.backend $(if $(MEMORY),--memory,) $(if $(FIX),--fix,) $(if $(PUBLISH),--publish,) \
+		$(if $(PROJECT),--project-id $(PROJECT) --health-url $(or $(HEALTH),http://127.0.0.1:8100/health),)
