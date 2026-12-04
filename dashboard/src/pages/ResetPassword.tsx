@@ -55,7 +55,6 @@ export function ResetPassword() {
             onChange={(e) => setPassword(e.target.value)}
           />
         </label>
-        <p className="hint">At least 10 characters, with lowercase, uppercase and a digit.</p>
         {error && <Notice kind="error">{error}</Notice>}
         <button type="submit" className="button primary wide">
           Save password

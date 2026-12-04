@@ -8,11 +8,15 @@ export function ForgotPassword() {
   const backend = useBackend();
   const [email, setEmail] = useState("");
   const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    await backend.sendReset(email.trim());
-    setSent(true); // the same answer whether or not the email has an account
+    // Supabase answers the same whether or not the email has an account; an error here is
+    // about the service (for example its email limit), so it is shown.
+    const problem = await backend.sendReset(email.trim());
+    setError(problem);
+    setSent(!problem);
   }
 
   return (
@@ -25,6 +29,7 @@ export function ForgotPassword() {
             Email
             <input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
           </label>
+          {error && <Notice kind="error">{error}</Notice>}
           <button type="submit" className="button primary wide">
             Send reset link
           </button>

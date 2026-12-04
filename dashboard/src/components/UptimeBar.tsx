@@ -10,11 +10,8 @@ export function UptimeBar({ checks }: { checks: UptimeCheck[] }) {
   return (
     <div>
       <div className="uptime-head">
-        <span className={`dot ${last?.ok ? "ok" : "bad"}`} aria-hidden />
-        <strong>{last?.ok ? "Up" : "Down"}</strong>
-        <span className="muted">
-          {percent}% of the last {checks.length} checks
-        </span>
+        <strong className={last?.ok ? "up" : "down"}>{last?.ok ? "Up" : "Down"}</strong>
+        <span className="muted">{percent}%</span>
       </div>
       <div className="uptime-bar" role="img" aria-label={`${up} of ${checks.length} health checks were up`}>
         {checks.map((c) => (

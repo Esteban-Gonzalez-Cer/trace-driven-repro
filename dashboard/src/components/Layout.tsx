@@ -1,6 +1,7 @@
 import { NavLink, Outlet } from "react-router-dom";
 
 import { useAuth } from "../auth";
+import { SAMPLE } from "../mode";
 
 export function Layout() {
   const { email, signOut } = useAuth();
@@ -8,7 +9,7 @@ export function Layout() {
     <div className="shell">
       <header className="topbar">
         <div className="brand">
-          <span className="dot ok" aria-hidden /> trace-driven-repro <span className="muted">live demo</span>
+          trace-driven-repro{SAMPLE && <span className="chip busy">Sample data</span>}
         </div>
         <nav>
           <NavLink to="/" end>
@@ -26,10 +27,6 @@ export function Layout() {
       <main className="content">
         <Outlet />
       </main>
-      <footer className="footer muted">
-        Demo of an AI that drafts fixes for crashes. The bugs were planted on purpose; every pull
-        request is a draft for a person to review.
-      </footer>
     </div>
   );
 }

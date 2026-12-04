@@ -11,6 +11,7 @@ const root = createRoot(document.getElementById("root") as HTMLElement);
 
 /** Supabase, or made-up data under `npm run dev:sample` (never in a production build). */
 async function pickBackend(): Promise<Backend> {
+  // Written out here (not the SAMPLE constant) so the build drops the sample module entirely.
   if (import.meta.env.DEV && import.meta.env.VITE_SAMPLE_DATA === "1") {
     const { sampleBackend } = await import("./test/sample");
     return sampleBackend();

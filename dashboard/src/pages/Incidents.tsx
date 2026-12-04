@@ -16,7 +16,6 @@ export function Incidents() {
   return (
     <div className="stack-lg">
       <h1>Incidents</h1>
-      <p className="muted">One incident per kind of crash: the same error in the same function.</p>
       {incidents.error && <Notice kind="error">Could not load incidents: {incidents.error}</Notice>}
       <div className="card">
         <table className="table">

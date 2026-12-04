@@ -47,18 +47,15 @@ export function Overview() {
         <div className="card stat">
           <h2>Open incidents</h2>
           <div className="big">{incidents.data ? open.length : "–"}</div>
-          <p className="muted">without a draft pull request yet</p>
         </div>
         <div className="card stat">
           <h2>AI fixes today</h2>
           <div className="big">
             {fixes.data ?? "–"} <span className="muted">/ {DAILY_FIX_CAP}</span>
           </div>
-          <p className="muted">the daily cap (UTC)</p>
         </div>
         <div className="card">
           <h2>Traffic simulator</h2>
-          <p className="muted">Simulated shoppers browse, search and check out; some hit the bugs.</p>
           <div className="row">
             <CommandButton name="traffic_start" label="Start traffic" primary />
             <CommandButton name="traffic_stop" label="Stop traffic" />

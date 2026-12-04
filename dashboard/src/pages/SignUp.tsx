@@ -42,9 +42,6 @@ export function SignUp() {
   }
   return (
     <AuthCard title="Create an account">
-      <p className="muted">
-        Anyone can create an account, but only emails the owner has added can see the dashboard.
-      </p>
       <form className="stack" onSubmit={(e) => void submit(e)}>
         <label>
           Email
@@ -60,7 +57,6 @@ export function SignUp() {
             onChange={(e) => setPassword(e.target.value)}
           />
         </label>
-        <p className="hint">At least 10 characters, with lowercase, uppercase and a digit.</p>
         {error && <Notice kind="error">{error}</Notice>}
         <button type="submit" className="button primary wide" disabled={busy}>
           {busy ? "Creating…" : "Create account"}

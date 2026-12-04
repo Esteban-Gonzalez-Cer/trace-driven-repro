@@ -13,10 +13,8 @@ export function Pending() {
   return (
     <AuthCard title="Access pending">
       <p>
-        You are signed in as <strong>{email}</strong>, but this email is not on the dashboard's
-        allow-list yet (or it is not confirmed).
+        <strong>{email}</strong> does not have access yet.
       </p>
-      <p className="muted">Ask the owner to add it, then check again.</p>
       {checked && <Notice kind="info">Still not on the list.</Notice>}
       <div className="row">
         <button

@@ -1,11 +1,13 @@
 import type { ReactNode } from "react";
 
+import { SAMPLE } from "../mode";
+
 export function AuthCard({ title, children }: { title: string; children: ReactNode }) {
   return (
     <main className="centered">
       <div className="card narrow stack-lg">
         <div className="brand">
-          <span className="dot ok" aria-hidden /> trace-driven-repro <span className="muted">live demo</span>
+          trace-driven-repro{SAMPLE && <span className="chip busy">Sample data</span>}
         </div>
         <h1>{title}</h1>
         {children}

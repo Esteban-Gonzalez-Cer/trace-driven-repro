@@ -50,6 +50,19 @@ one; the page refuses to start with a secret key). Then:
 cd dashboard && npm run dev
 ```
 
+## If sign-in does not work
+
+- **"Sample data" is shown next to the name:** this is `npm run dev:sample`. Nothing there
+  reaches Supabase, so GitHub, Google, sign-up and reset cannot work. Use `npm run dev`.
+- **No confirmation email arrives:** Supabase's built-in email sender only delivers to the email
+  addresses of your Supabase organization's members, and only a few emails an hour. To send to
+  anyone else, set up your own email sender in **Authentication → Emails → SMTP Settings** (for
+  example Resend or Postmark). Check the spam folder too. Signing up again with an email that
+  already has an account sends nothing.
+- **GitHub or Google sends you back with an error:** the redirect address (`http://localhost:5173/**`
+  or the Vercel one) must be in Supabase's redirect URLs, and the provider's callback must be the
+  Supabase callback URL (see SUPABASE.md).
+
 ## Putting it online with Vercel (your account; about 10 minutes)
 
 1. Sign in at <https://vercel.com> with GitHub and click **Add New → Project**.

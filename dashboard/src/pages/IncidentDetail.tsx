@@ -88,7 +88,6 @@ export function IncidentDetail() {
           <a href={pr} target="_blank" rel="noopener noreferrer">
             {pr.replace("https://github.com/", "")}
           </a>
-          <span className="muted"> · for a person to review; never merged automatically</span>
         </div>
       )}
 
@@ -104,7 +103,7 @@ export function IncidentDetail() {
               {crash.frame.context_line && <pre className="code">{crash.frame.context_line.trim()}</pre>}
               {crash.frame.vars && Object.keys(crash.frame.vars).length > 0 && (
                 <table className="table vars">
-                  <caption className="muted">Local variables at the crash</caption>
+                  <caption className="muted">Variables</caption>
                   <tbody>
                     {Object.entries(crash.frame.vars).map(([name, value]) => (
                       <tr key={name}>
@@ -134,7 +133,6 @@ export function IncidentDetail() {
           {fix.explanation && (
             <div className="card">
               <h2>The model's explanation</h2>
-              <p className="muted small">Its own words, not checked.</p>
               <blockquote className="quote">{fix.explanation}</blockquote>
             </div>
           )}
@@ -147,7 +145,6 @@ export function IncidentDetail() {
           {fix.crash_check && (
             <div className="card">
               <h2>The model's crash check</h2>
-              <p className="muted small">A test the model wrote that should fail on the bug and pass with the fix.</p>
               <pre className="code">{fix.crash_check}</pre>
             </div>
           )}

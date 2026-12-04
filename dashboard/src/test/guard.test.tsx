@@ -90,3 +90,31 @@ describe("who sees what", () => {
     expect(backend.calls).toEqual([]);
   });
 });
+
+describe("honest failures", () => {
+  it("sample data never pretends to sign in or send email", async () => {
+    const { sampleBackend } = await import("./sample");
+    const backend = sampleBackend();
+    expect(await backend.signInWith("github")).toMatch(/not connected/);
+    expect(await backend.signUp("a@example.com", "Long-enough-1")).toMatch(/not connected/);
+    expect(await backend.sendReset("a@example.com")).toMatch(/not connected/);
+  });
+
+  it("shows why a GitHub sign-in could not start", async () => {
+    const backend = fakeBackend();
+    backend.signInWith = async () => "Unsupported provider: provider is not enabled";
+    renderApp(backend, "/sign-in");
+    await userEvent.click(await screen.findByRole("button", { name: "Continue with GitHub" }));
+    expect(await screen.findByText(/provider is not enabled/)).toBeInTheDocument();
+  });
+
+  it("shows a reset error from the service instead of claiming a link was sent", async () => {
+    const backend = fakeBackend();
+    backend.sendReset = async () => "email rate limit exceeded";
+    renderApp(backend, "/forgot");
+    await userEvent.type(await screen.findByLabelText("Email"), "a@example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Send reset link" }));
+    expect(await screen.findByText("email rate limit exceeded")).toBeInTheDocument();
+    expect(screen.queryByText(/on its way/)).not.toBeInTheDocument();
+  });
+});

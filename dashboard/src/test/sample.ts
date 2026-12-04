@@ -86,8 +86,10 @@ const JOB: FixJob = {
   created_at: minutesAgo(13),
 };
 
+const NOT_CONNECTED = "this is sample data, not connected to Supabase (npm run dev uses your project)";
+
 export function sampleBackend(): FakeBackend {
-  return fakeBackend({
+  const backend = fakeBackend({
     session: { email: "owner@example.com" },
     allowed: true,
     uptime: uptime(),
@@ -106,4 +108,10 @@ export function sampleBackend(): FakeBackend {
         first_seen: minutesAgo(40), last_seen: minutesAgo(40), fingerprint: "IndexError@bookstore/orders.py:page_of" }),
     ],
   });
+  // Sign-in, sign-up and reset must not pretend to work: no email or provider is ever reached.
+  backend.signInWith = async () => NOT_CONNECTED;
+  backend.signUp = async () => NOT_CONNECTED;
+  backend.sendReset = async () => NOT_CONNECTED;
+  backend.signIn = async () => NOT_CONNECTED;
+  return backend;
 }

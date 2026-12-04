@@ -10,6 +10,7 @@ const RULES = [
   [/gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/, "a GitHub token"],
   [/sk-ant-[A-Za-z0-9_-]{10,}/, "an Anthropic key"],
   [/DEMO_INGEST_KEY|DEMO_WEBHOOK_SECRET|GITHUB_DEMO_TOKEN/, "the name of a backend secret"],
+  [/not connected to Supabase/, "the development-only sample data (src/test/sample.ts)"],
 ];
 
 /** A JWT whose payload says role service_role: the legacy secret key. */

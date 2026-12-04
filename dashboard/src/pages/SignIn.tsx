@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import { useBackend } from "../auth";
 import { AuthCard, Notice } from "../components/AuthCard";
+import { SAMPLE } from "../mode";
 import type { Provider } from "../types";
 
 export function SignIn() {
@@ -19,13 +20,13 @@ export function SignIn() {
     const problem = await backend.signIn(email.trim(), password);
     setBusy(false);
     // One message for every failure: the page never says whether an email has an account.
-    if (problem) setError("Wrong email or password, or the email is not confirmed yet.");
+    if (problem) setError(SAMPLE ? problem : "Wrong email or password, or the email is not confirmed yet.");
   }
 
   async function oauth(provider: Provider) {
     setError(null);
     const problem = await backend.signInWith(provider);
-    if (problem) setError(`Could not start ${provider === "github" ? "GitHub" : "Google"} sign-in.`);
+    if (problem) setError(`Could not start ${provider === "github" ? "GitHub" : "Google"} sign-in: ${problem}`);
   }
 
   return (
