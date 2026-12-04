@@ -41,7 +41,8 @@ App**.
 
 ### 2. Its private key, on your Mac only
 
-On the App's page, **Private keys**, **Generate a private key**. A `.pem` file downloads. Then,
+On the App's settings, in the left menu: **Credentials**, then **Key pairs**, then **New key**.
+A `.pem` file downloads. GitHub keeps only its public half, so this file is the only copy. Then,
 in Terminal:
 
 ```bash
