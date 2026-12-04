@@ -531,6 +531,38 @@ holds the GitHub token, so its rules are checked before anything is written:
 The fork must keep GitHub Actions disabled (the default for forks), so model-written code never
 runs in CI there; the owner sets this when creating the fork (P6.3).
 
+## 2026-12-04: Publisher rules for an owned demo repository
+
+The owner changed the demo's target (2026-12-04): draft pull requests now go to our own public
+repository, `Esteban-Gonzalez-Cer/bookstore-demo` (a small FastAPI app with planted bugs), not to
+a fork of werkzeug. A crash event carries `release`, the git SHA the running app was built from.
+The publisher's rules change with it (#99); the rest of the 2026-11-27 entry stands (clean
+patches only, diff rules checked again, only edits of existing files, always a draft, inert
+model text, the token in `.env`, `api.github.com` only, no redirects).
+
+- **Exactly `DEMO_REPO`, owned, not a fork, not archived.** The name GitHub returns must match
+  (a renamed repository answers with a redirect, which is refused, or another name, which is
+  refused), and its owner must be the token's user. A fork is now refused: the demo publishes to
+  its own repository only.
+- **The `tracerepro-demo` topic.** The token's user owns other repositories, and the
+  fine-grained token's scope is set in GitHub's settings, out of the harness's sight. The topic
+  is a second, deliberate marker the owner sets by hand on the one repository that may receive
+  AI-written pull requests, so a mistyped `DEMO_REPO` naming another of the owner's
+  repositories is refused before anything is written. The server checks it at start-up.
+- **The release must be in `main`'s history.** The new commit's parent is the release, and the
+  files the patch touches are read from it, so the patch lands on the code that crashed. The
+  release must be a full 40-hex SHA (no branch names, no short SHAs), be a commit
+  (`git/commits/{sha}`), and be an ancestor of `DEMO_BASE` (`main` by default): GitHub's compare
+  API must say `ahead` or `identical` with the release as the merge base; `behind`, `diverged`,
+  a 404 or anything else refuses. Why: the repository is public, anyone can fork it, and GitHub
+  serves a fork's commits by SHA through the parent repository's API too. Without the ancestry
+  check, a crash event naming a commit pushed to someone's fork would have us build a branch,
+  under the owner's name, on code the owner never wrote. The fixed `demo-base == c_bug` pin
+  goes: each crash names its own release.
+- **The replay result.** When the fixed app has been tried on the request that crashed (S5), the
+  PR body says so with the status code ("200 OK"); the response body is the app's text, so it is
+  capped and made inert like the model's.
+
 ## Open (spec §16)
 
 - Real deadline (the plan assumes 12 weeks from 2026-11-01).
