@@ -69,6 +69,30 @@ jobs:
         env:
           TRACEREPRO_BUG: ${{ matrix.bug }}
 
+  dashboard:
+    # The live demo's dashboard (dashboard/): types, tests, and a build whose files are checked
+    # for anything that looks like a secret key. Test values only: no Supabase project is used.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    env:
+      VITE_SUPABASE_URL: https://abcdefghijklmnop.supabase.co
+      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_ci
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
   secrets:
     runs-on: ubuntu-latest
     permissions:
