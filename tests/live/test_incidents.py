@@ -169,13 +169,15 @@ def test_rejected_events_are_counted(tmp_path):
 def test_the_retry_button_reaches_the_manager(tmp_path):
     m, store = manager(tmp_path, lambda task, store: "not_fixed")
     m.receive(crash_event(), 1)
-    poller = CommandPoller(store, backend.handlers(m))
+    poller = CommandPoller(store, backend.handlers(m, store, None))
     store.add_command("retry_fix", {"incident_id": 1}, who="user-1")
     store.add_command("traffic_start", {"project_id": 1}, who="user-1")
-    assert poller.poll_once() == 2
+    store.add_command("sync_repos", {}, who="user-1")
+    assert poller.poll_once() == 3
     results = [c["result"] for c in store.commands.values()]
     assert results[0].startswith("queued as job")
-    assert results[1] == "the traffic simulator is not set up on this backend yet"
+    assert results[1] == "the traffic simulator runs only for the demo app on this Mac"
+    assert results[2].startswith("the GitHub App is not set up on this backend")
     assert len(store.jobs) == 2
 
 

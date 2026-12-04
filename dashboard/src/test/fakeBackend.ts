@@ -1,12 +1,26 @@
 /** A Backend in memory: the pages under test talk to this, never to Supabase. */
 import type { Backend } from "../backend";
-import type { AuthEvent, CommandName, CommandRow, FixJob, Incident, IncidentEvent, SessionInfo, UptimeCheck } from "../types";
+import type {
+  AuthEvent,
+  CommandName,
+  CommandRow,
+  FixJob,
+  Incident,
+  IncidentEvent,
+  Project,
+  ProjectInput,
+  Repo,
+  SessionInfo,
+  UptimeCheck,
+} from "../types";
 
 type Listener = (event: AuthEvent, session: SessionInfo | null) => void;
 
 export interface FakeState {
   session: SessionInfo | null;
   allowed: boolean;
+  projects: Project[];
+  repos: Repo[];
   incidents: Incident[];
   events: IncidentEvent[];
   jobs: FixJob[];
@@ -14,6 +28,9 @@ export interface FakeState {
   fixesToday: number;
   commands: (CommandRow & { args: Record<string, number> })[];
   answerCommands: boolean;
+  /** What the backend answers `sync_repos` with, and the repos it then lists. */
+  syncedRepos: Repo[] | null;
+  failWrites: string | null;
 }
 
 export interface FakeBackend extends Backend {
@@ -23,9 +40,36 @@ export interface FakeBackend extends Backend {
   calls: string[];
 }
 
+export function repo(over: Partial<Repo> = {}): Repo {
+  return { repo_id: 77, full_name: "owner/bookstore-demo", owner: "owner", private: false, default_branch: "main", ...over };
+}
+
+export function project(over: Partial<Project> = {}): Project {
+  return {
+    id: 1,
+    name: "bookstore",
+    repo_id: 77,
+    branch: "main",
+    python_version: "3.12",
+    lock_file: "requirements.lock",
+    server_kind: "asgi",
+    app_module: "bookstore.main:app",
+    health_path: "/health",
+    public_url: "https://bookstore.example.com",
+    status: "ready",
+    status_message: "owner/bookstore-demo@main (0123456789ab): 30 pinned packages, uvicorn found",
+    dsn_key: "a".repeat(48),
+    checked_at: new Date().toISOString(),
+    created_at: new Date().toISOString(),
+    repo: { full_name: "owner/bookstore-demo", private: false, default_branch: "main" },
+    ...over,
+  };
+}
+
 export function incident(over: Partial<Incident> = {}): Incident {
   return {
     id: 1,
+    project_id: 1,
     fingerprint: "KeyError@bookstore/pricing.py:discount_for",
     exception_type: "KeyError",
     message: "'bookworm15'",
@@ -45,6 +89,8 @@ export function fakeBackend(over: Partial<FakeState> = {}): FakeBackend {
   const state: FakeState = {
     session: null,
     allowed: false,
+    projects: [],
+    repos: [],
     incidents: [],
     events: [],
     jobs: [],
@@ -52,7 +98,12 @@ export function fakeBackend(over: Partial<FakeState> = {}): FakeBackend {
     fixesToday: 0,
     commands: [],
     answerCommands: true,
+    syncedRepos: null,
+    failWrites: null,
     ...over,
+  };
+  const refuse = () => {
+    if (state.failWrites) throw new Error(state.failWrites);
   };
   const listeners = new Set<Listener>();
   const watchers = new Map<number, Set<(event: IncidentEvent) => void>>();
@@ -107,8 +158,53 @@ export function fakeBackend(over: Partial<FakeState> = {}): FakeBackend {
       backend.emitAuth("SIGNED_OUT", null);
     },
 
-    async incidents() {
-      return [...state.incidents];
+    settings: { supabaseUrl: "https://abcdefghijklmnop.supabase.co", appSlug: "trace-driven-repro" },
+    async projects() {
+      return state.projects.map((p) => ({ ...p }));
+    },
+    async project(id) {
+      const found = state.projects.find((p) => p.id === id);
+      return found ? { ...found } : null;
+    },
+    async repos() {
+      return [...state.repos];
+    },
+    async createProject(repoId, input: ProjectInput) {
+      calls.push(`create:${repoId}`);
+      refuse();
+      const linked = state.repos.find((r) => r.repo_id === repoId);
+      const id = Math.max(0, ...state.projects.map((p) => p.id)) + 1;
+      state.projects.push(
+        project({
+          ...input, id, repo_id: repoId, status: "checking", status_message: "", dsn_key: "b".repeat(48),
+          repo: linked ? { full_name: linked.full_name, private: linked.private, default_branch: linked.default_branch } : null,
+        }),
+      );
+      return id;
+    },
+    async updateProject(id, input) {
+      calls.push(`update:${id}:${Object.keys(input).sort().join(",")}`);
+      refuse();
+      const row = state.projects.find((p) => p.id === id);
+      if (row) Object.assign(row, input, { status: "checking" });
+    },
+    async deleteProject(id) {
+      calls.push(`delete:${id}`);
+      refuse();
+      state.projects = state.projects.filter((p) => p.id !== id);
+    },
+    async rotateKey(id) {
+      calls.push(`rotate:${id}`);
+      refuse();
+      const row = state.projects.find((p) => p.id === id);
+      if (row) row.dsn_key = "c".repeat(48);
+    },
+    watchProjects() {
+      return () => undefined;
+    },
+
+    async incidents(projectId) {
+      return state.incidents.filter((i) => projectId === undefined || i.project_id === projectId);
     },
     async incident(id) {
       return state.incidents.find((i) => i.id === id) ?? null;
@@ -119,8 +215,8 @@ export function fakeBackend(over: Partial<FakeState> = {}): FakeBackend {
     async latestJob(incidentId) {
       return state.jobs.filter((j) => j.incident_id === incidentId).at(-1) ?? null;
     },
-    async uptime(limit) {
-      return state.uptime.slice(-limit);
+    async uptime(projectId, limit) {
+      return state.uptime.filter((c) => c.project_id === projectId).slice(-limit);
     },
     async fixesSince() {
       return state.fixesToday;
@@ -132,8 +228,12 @@ export function fakeBackend(over: Partial<FakeState> = {}): FakeBackend {
     },
     async command(id) {
       const row = state.commands.find((c) => c.id === id) ?? null;
-      if (row && state.answerCommands) {
+      if (row && state.answerCommands && !row.handled_at) {
         row.result = `${row.name}: ok`;
+        if (row.name === "sync_repos" && state.syncedRepos) {
+          state.repos = state.syncedRepos;
+          row.result = `${state.repos.length} repositories synced`;
+        }
         row.handled_at = new Date().toISOString();
       }
       return row;

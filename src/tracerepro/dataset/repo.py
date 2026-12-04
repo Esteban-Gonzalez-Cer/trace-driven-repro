@@ -1,7 +1,13 @@
-"""Upstream repository access: a bare clone cache and `.git`-free snapshots of one commit."""
+"""Upstream repository access: a bare clone cache and `.git`-free snapshots of one commit.
+
+A private repository is read with a short-lived token given to git through its environment
+(`github_auth_env`): never in the address, on the command line or in the clone's config, and
+removed from git's error messages.
+"""
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import subprocess
@@ -11,6 +17,28 @@ from pathlib import Path
 
 class RepoError(RuntimeError):
     """A git operation failed or a commit is missing."""
+
+
+def github_auth_env(token: str) -> dict[str, str]:
+    """Git settings, as environment variables, that send `token` to github.com only and never
+    follow a redirect (so it cannot be carried to another host)."""
+    if not token or any(c.isspace() for c in token):
+        raise ValueError("bad token")
+    basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
+        "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
+        "GIT_CONFIG_KEY_1": "http.followRedirects",
+        "GIT_CONFIG_VALUE_1": "false",
+    }
+
+
+def _scrub(text: str, env: dict[str, str] | None) -> str:
+    for key, value in (env or {}).items():
+        if key.startswith("GIT_CONFIG_VALUE_") and len(value) > 8:
+            text = text.replace(value, "<hidden>").replace(value.rsplit(" ", 1)[-1], "<hidden>")
+    return text
 
 
 def _git(args: list[str], *, env: dict[str, str] | None = None) -> str:
@@ -27,7 +55,7 @@ def _git(args: list[str], *, env: dict[str, str] | None = None) -> str:
         check=False,
     )
     if result.returncode != 0:
-        raise RepoError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+        raise RepoError(_scrub(f"git {' '.join(args)} failed: {result.stderr.strip()}", env))
     return result.stdout
 
 
@@ -39,30 +67,37 @@ def has_commit(git_dir: Path, sha: str) -> bool:
     return True
 
 
-def ensure_clone(location: str, cache_dir: Path, name: str, commits: list[str]) -> Path:
+def ensure_clone(
+    location: str, cache_dir: Path, name: str, commits: list[str],
+    *, env: dict[str, str] | None = None,
+) -> Path:  # fmt: skip
     """Return a bare clone of `location` under `cache_dir` that contains every commit in `commits`.
 
-    `location` may be a URL, a local repository, or a git bundle file.
+    `location` may be a URL, a local repository, or a git bundle file; `env` carries a token for a
+    private repository (`github_auth_env`).
     """
     git_dir = cache_dir / f"{name}.git"
     if not git_dir.exists():
         cache_dir.mkdir(parents=True, exist_ok=True)
-        _git(["clone", "--bare", "--quiet", location, str(git_dir)])
+        _git(["clone", "--bare", "--quiet", location, str(git_dir)], env=env)
     missing = [c for c in commits if not has_commit(git_dir, c)]
     if missing:
-        _git(["--git-dir", str(git_dir), "fetch", "--quiet", location, *missing])
+        _git(["--git-dir", str(git_dir), "fetch", "--quiet", location, *missing], env=env)
     still_missing = [c for c in commits if not has_commit(git_dir, c)]
     if still_missing:
         raise RepoError(f"commits not found in {location}: {still_missing}")
     return git_dir
 
 
-def fetch_branch(git_dir: Path, location: str, branch: str) -> str:
+def fetch_branch(
+    git_dir: Path, location: str, branch: str, *, env: dict[str, str] | None = None
+) -> str:
     """Fetch `branch` of `location` into `refs/tracerepro/{branch}` and return that ref."""
     if not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", branch) or ".." in branch:
         raise RepoError(f"bad branch name {branch[:40]!r}")
     ref = f"refs/tracerepro/{branch}"
-    _git(["--git-dir", str(git_dir), "fetch", "--quiet", location, f"+refs/heads/{branch}:{ref}"])
+    _git(["--git-dir", str(git_dir), "fetch", "--quiet", location, f"+refs/heads/{branch}:{ref}"],
+         env=env)  # fmt: skip
     return ref
 
 

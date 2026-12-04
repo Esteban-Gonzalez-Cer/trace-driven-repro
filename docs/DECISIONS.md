@@ -713,6 +713,43 @@ to the Mac, which still accepts no connection from the internet.
   Supabase's Edge Runtime; and once end to end on a local Supabase: a real `sentry_sdk` crash was
   stored in `raw_events` with its release, and a wrong key was refused with 401.
 
+## 2026-12-05: The GitHub App and per-project fixes (C3, C4)
+
+- **A GitHub App instead of a personal token.** The owner picks repositories on GitHub's page;
+  the key stays on the Mac; each job gets a 1-hour token for one repository. The old
+  `GITHUB_DEMO_TOKEN`, `DEMO_REPO` and the `tracerepro-demo` topic are retired: an installation
+  token cannot ask GitHub "who am I", so the owner rule is now the repository's own owner
+  (`GITHUB_OWNER`, a person) and the project row.
+- **GitHub's answer is the only source of repositories.** `sync_repos` lists installations and
+  their repositories and keeps the owner's own, not forks, not archived; the installation number
+  GitHub puts in the return address is ignored. Before each check and each pull request the
+  repository is looked up again by its number.
+- **A project is checked before it can be fixed.** The branch, a pinned lock file with pytest,
+  sentry-sdk and the server, and `pyproject.toml` or `setup.py`; GitHub being down leaves it
+  "checking" for the next round. A status is written only if the project did not change meanwhile
+  (its `updated_at`), so an edit during a check is checked again instead of being marked ready.
+- **Fix jobs read the project.** Branch, Python, lock file, ASGI or WSGI and module, health path;
+  clone, lock, image and baseline caches are named by the repository's number, so two
+  repositories never share them. The limits stay global (one fix at a time, 5 a day: one plan).
+- **Public health checks** for every ready project, with the address rules in docs/SECURITY.md.
+- **The old webhook server no longer publishes**; publishing belongs to projects.
+
+## 2026-12-05: Dashboard projects and the bookstore as the first project (C5, S8)
+
+- **Pages per project**: a projects list as the home page, New project (Connect GitHub, import,
+  settings form), and each project's Overview, Incidents and Settings. The form uses the
+  database's own rules, so a mistake shows next to its field; the database still decides.
+- **Settings show the DSN and setup lines**, with `release` read from Render, Railway or Vercel's
+  commit variable, since a fix needs the deployed commit. Rotate key asks first; Delete asks for
+  the project's name.
+- **The bookstore demo is a project like any other**, created through the page. Its traffic
+  simulator is kept but only for a copy on the Mac (`make demo-backend PROJECT=N`): pretend
+  shoppers, about one request every 1.5 seconds, for at most 10 minutes, to `http://127.0.0.1`
+  only. Offering it for other projects would send automated load to real sites.
+- **Not done here: the real run.** It needs the owner's GitHub App, the database migration and
+  the receiver deployed (docs/demo/PROJECTS.md); until then everything is tested with fakes and
+  a local Supabase.
+
 ## Open (spec §16)
 
 - Real deadline (the plan assumes 12 weeks from 2026-11-01).

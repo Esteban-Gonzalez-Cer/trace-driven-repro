@@ -73,3 +73,16 @@ TODO: Phase 6. Must cover contamination, synthetic payloads, small N, oracle fal
   catalog, search and orders crashes replay on their own; the cart, discount and checkout ones
   depend on earlier requests. Those fixes are checked only by the app's tests and the model's
   crash check.
+- **Projects are Python web apps in the owner's own repositories.** A project must be a FastAPI,
+  Starlette, Django or Flask-style app (ASGI or WSGI) with a fully pinned lock file that includes
+  pytest, sentry-sdk and its server; organizations' repositories, forks and archived ones are
+  refused. Other languages, monorepos with several apps, and apps that need a database or other
+  services to start are not supported.
+- **A crash needs the deployed commit.** The Mac rebuilds exactly the version that crashed, from
+  the report's `release`; a report without a full commit SHA in the branch's history becomes an
+  incident that is not fixed.
+- **Draft PRs on private repositories need a paid GitHub plan.** GitHub Free allows draft pull
+  requests only on public repositories, so on Free a private project's fix is made and tested
+  but the pull request is refused.
+- **The traffic simulator is for the bookstore copy on the Mac only.** Other projects get crashes
+  only from their real users.

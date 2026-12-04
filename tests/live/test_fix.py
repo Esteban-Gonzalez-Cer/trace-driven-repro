@@ -91,8 +91,14 @@ class Fake(LiveFixer):
         return self.replayed
 
 
-def run(fixer: Fake, tmp_path: Path, **event_over: Any) -> tuple[str, MemoryStore]:
+def ready_store() -> MemoryStore:
     store = demo_store()
+    store.set_project_status(1, "ready", "checked")
+    return store
+
+
+def run(fixer: Fake, tmp_path: Path, **event_over: Any) -> tuple[str, MemoryStore]:
+    store = ready_store()
     manager = IncidentManager(store, fixer, root=tmp_path, background=False)
     manager.receive(event(app_frame(), release=RELEASE, **event_over), 1)
     return store.incidents[1]["status"], store
@@ -104,7 +110,7 @@ def timeline(store: MemoryStore) -> list[tuple[str, str]]:
 
 def test_a_full_job_opens_a_draft_pr(tmp_path):
     publisher = FakePublisher()
-    status, store = run(Fake(publisher=publisher), tmp_path)
+    status, store = run(Fake(publisher_for=lambda project: publisher), tmp_path)
     assert status == "pr_opened"
     assert timeline(store) == [
         ("build_image", "started"), ("build_image", "succeeded"),
@@ -134,7 +140,7 @@ def test_without_a_publisher_the_job_ends_in_the_preview(tmp_path):
 
 def test_a_patch_that_did_not_run_clean_stops_after_the_ai(tmp_path):
     failed = clean_result(final_diff=None, final_from=None, status="no_patch")
-    fixer = Fake(result=failed, publisher=FakePublisher())
+    fixer = Fake(result=failed, publisher_for=lambda project: FakePublisher())
     status, store = run(fixer, tmp_path)
     assert status == "not_fixed" and fixer.calls[-1] == "ai"
     assert timeline(store)[-1] == ("ai_fix", "failed")
@@ -151,7 +157,7 @@ def test_regressions_in_the_sandbox_stop_the_job(tmp_path):
 def test_a_replay_that_still_crashes_stops_the_job(tmp_path):
     still = ReplayResult(Reply(500, "boom"), Reply(500, "boom"))
     publisher = FakePublisher()
-    status, store = run(Fake(replayed=still, publisher=publisher), tmp_path)
+    status, store = run(Fake(replayed=still, publisher_for=lambda project: publisher), tmp_path)
     assert status == "not_fixed" and not publisher.calls
     assert store.jobs[1]["replay_result"]["verdict"] == "still_failing"
 
@@ -159,7 +165,7 @@ def test_a_replay_that_still_crashes_stops_the_job(tmp_path):
 def test_a_replay_that_cannot_reproduce_is_reported_not_claimed(tmp_path):
     alone = ReplayResult(Reply(404, "no cart"), Reply(404, "no cart"))
     publisher = FakePublisher()
-    status, store = run(Fake(replayed=alone, publisher=publisher), tmp_path)
+    status, store = run(Fake(replayed=alone, publisher_for=lambda project: publisher), tmp_path)
     assert status == "pr_opened"
     replay = [e for e in store.events if e["step"] == "replay" and e["state"] == "succeeded"]
     assert "did not crash the app (404)" in replay[0]["message"]
@@ -168,7 +174,9 @@ def test_a_replay_that_cannot_reproduce_is_reported_not_claimed(tmp_path):
 
 def test_a_broken_preview_does_not_condemn_the_fix(tmp_path):
     publisher = FakePublisher()
-    status, store = run(Fake(replayed=RuntimeError("no network"), publisher=publisher), tmp_path)
+    status, store = run(
+        Fake(replayed=RuntimeError("no network"), publisher_for=lambda project: publisher), tmp_path
+    )
     assert status == "pr_opened" and publisher.calls[0][1] is None
     assert ("replay", "failed") in timeline(store)
 
@@ -181,14 +189,14 @@ def test_no_captured_request_skips_the_replay(tmp_path):
 
 
 def test_a_refused_publish_leaves_the_fix_in_the_preview(tmp_path):
-    status, store = run(Fake(publisher=FakePublisher(refuse=True)), tmp_path)
+    status, store = run(Fake(publisher_for=lambda project: FakePublisher(refuse=True)), tmp_path)
     assert status == "fixed_preview" and timeline(store)[-1] == ("publish", "failed")
     assert "not in main's history" in store.events[-2]["message"]
 
 
 def test_a_short_release_is_refused(tmp_path):
     fixer = Fake()
-    store = demo_store()
+    store = ready_store()
     manager = IncidentManager(store, fixer, root=tmp_path, background=False)
     manager.receive(event(app_frame(), release="abcdef1"), 1)
     assert store.incidents[1]["status"] == "not_fixed" and not fixer.calls
@@ -228,7 +236,7 @@ def shop_repo(tmp_path: Path) -> Path:
 
 class LocalFixer(LiveFixer):
     def __init__(self, repo: Path, work: Path) -> None:
-        super().__init__(load_config(DEMO_CONFIG), app=AppSettings(repo="owner/shop"),
+        super().__init__(load_config(DEMO_CONFIG), app=AppSettings(repo="owner/shop", repo_id=77),
                          work_dir=work)  # fmt: skip
         self.repo = repo
 
@@ -239,8 +247,8 @@ class LocalFixer(LiveFixer):
 def test_prepare_makes_a_live_manifest(shop_repo, tmp_path):
     release = git(shop_repo, "rev-parse", "HEAD")
     manifest = LocalFixer(shop_repo, tmp_path / "work").prepare(release)
-    assert manifest.id == f"live-{release[:12]}" and manifest.c_fix is None
-    assert manifest.image_tag == f"bug_env:live-{release[:12]}"
+    assert manifest.id == f"live-77-{release[:12]}" and manifest.c_fix is None
+    assert manifest.image_tag == f"bug_env:live-77-{release[:12]}"  # per repository and release
     lock = manifest.deps_lock_path()
     assert lock is not None and lock.read_text().startswith("fastapi==")
 
@@ -269,9 +277,83 @@ def test_prepare_refuses_a_lock_with_options(shop_repo, tmp_path):
 
 
 def test_the_baseline_is_cached_per_release(tmp_path):
-    fixer = LiveFixer(load_config(DEMO_CONFIG), work_dir=tmp_path, client=object())  # type: ignore[arg-type]
-    cache = tmp_path / "live" / "baselines" / f"{RELEASE}.json"
+    fixer = LiveFixer(load_config(DEMO_CONFIG), app=AppSettings(repo="owner/shop", repo_id=77),
+                      work_dir=tmp_path, client=object())  # type: ignore[arg-type]  # fmt: skip
+    cache = tmp_path / "live" / "baselines" / f"77-{RELEASE}.json"
     cache.parent.mkdir(parents=True)
     cache.write_text(json.dumps({"release": RELEASE, "tests": ["tests/t.py::a"]}))
     manifest = Fake().prepare(RELEASE)
     assert fixer.baseline(manifest) == ["tests/t.py::a"]  # no Docker call: the client is fake
+
+
+# -- per project (C4) ------------------------------------------------------------------------
+
+
+def test_each_job_uses_its_projects_settings(tmp_path):
+    seen: list[AppSettings] = []
+
+    class Seeing(Fake):
+        def prepare(self, release: str) -> Manifest:
+            seen.append(self.app)
+            return super().prepare(release)
+
+    store = ready_store()
+    store.project_rows[1].update(branch="trunk", server_kind="wsgi", app_module="shop.wsgi:app",
+                                 health_path="/up", lock_file="locks/prod.txt")  # fmt: skip
+    manager = IncidentManager(store, Seeing(), root=tmp_path, background=False)
+    manager.receive(event(app_frame(), release=RELEASE), 1)
+    [app] = seen
+    assert (app.repo, app.repo_id, app.branch, app.server_kind, app.app, app.health_path,
+            app.lock) == ("owner/shop", 77, "trunk", "wsgi", "shop.wsgi:app", "/up",
+                          "locks/prod.txt")  # fmt: skip
+    assert app.cache_id(RELEASE) == f"77-{RELEASE[:12]}"
+
+
+@pytest.mark.parametrize("status", ["checking", "error"])
+def test_a_project_that_is_not_ready_is_not_fixed(tmp_path, status):
+    store = demo_store()
+    store.set_project_status(1, status, "")
+    fixer = Fake()
+    IncidentManager(store, fixer, root=tmp_path, background=False).receive(
+        event(app_frame(), release=RELEASE), 1)  # fmt: skip
+    assert store.incidents[1]["status"] == "not_fixed" and fixer.calls == []
+    assert "not ready" in next(e for e in store.events if e["step"] == "build_image")["message"]
+
+
+def test_the_publisher_is_made_for_the_incidents_project(tmp_path):
+    projects: list[Any] = []
+
+    def publisher_for(project: Any) -> FakePublisher:
+        projects.append(project)
+        return FakePublisher()
+
+    status, _ = run(Fake(publisher_for=publisher_for), tmp_path)
+    assert status == "pr_opened" and [p.full_name for p in projects] == ["owner/shop"]
+
+
+def test_a_private_repo_is_cloned_with_a_token_in_the_environment_only(shop_repo, tmp_path):
+    calls: list[tuple[list[str], dict[str, str] | None]] = []
+    token = "ghs_" + "t" * 36
+
+    class Recording(LocalFixer):
+        def __init__(self, repo: Path, work: Path) -> None:
+            super().__init__(repo, work)
+            self.token_for = lambda app: token
+
+    import tracerepro.dataset.repo as repo_mod
+
+    real = repo_mod._git
+
+    def spy(args: list[str], *, env: dict[str, str] | None = None) -> str:
+        calls.append((args, env))
+        return real(args, env=env)
+
+    release = git(shop_repo, "rev-parse", "HEAD")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(repo_mod, "_git", spy)
+        Recording(shop_repo, tmp_path / "work").prepare(release)
+    network = [(a, e) for a, e in calls if "clone" in a or "fetch" in a]
+    assert network and all(e and "x-access-token" not in " ".join(a) for a, e in network)
+    assert all(token not in " ".join(a) for a, _ in calls)
+    config = (tmp_path / "work" / "repos" / "live-77.git" / "config").read_text()
+    assert token not in config and "extraHeader" not in config

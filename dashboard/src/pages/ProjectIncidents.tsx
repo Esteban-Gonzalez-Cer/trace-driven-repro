@@ -6,16 +6,17 @@ import { Notice } from "../components/AuthCard";
 import { StatusChip } from "../components/StatusChip";
 import { ago } from "../format";
 import { usePoll } from "../usePoll";
+import { useProject } from "./ProjectShell";
 
-export function Incidents() {
+export function ProjectIncidents() {
+  const { project } = useProject();
   const backend = useBackend();
-  const incidents = usePoll(() => backend.incidents(), 30_000);
+  const incidents = usePoll(() => backend.incidents(project.id), 30_000, [project.id]);
   const { reload } = incidents;
   useEffect(() => backend.watchIncidents(() => void reload()), [backend, reload]);
 
   return (
     <div className="stack-lg">
-      <h1>Incidents</h1>
       {incidents.error && <Notice kind="error">Could not load incidents: {incidents.error}</Notice>}
       <div className="card">
         <table className="table">
@@ -32,7 +33,7 @@ export function Incidents() {
             {(incidents.data ?? []).map((i) => (
               <tr key={i.id}>
                 <td>
-                  <Link to={`/incidents/${i.id}`} className="mono">
+                  <Link to={`/projects/${project.id}/incidents/${i.id}`} className="mono">
                     {i.exception_type}
                   </Link>
                   <div className="muted ellipsis">{i.message}</div>

@@ -151,3 +151,44 @@ def test_the_replay_script_is_standard_library_only():
     imported = REPLAY_SCRIPT.split("\n")[1]
     assert imported == "import json, sys, time, urllib.error, urllib.request"
     compile(REPLAY_SCRIPT, "<replay>", "exec")
+
+
+# -- per project (C4) ------------------------------------------------------------------------
+
+
+def test_asgi_and_wsgi_apps_start_from_an_argument_list():
+    from tracerepro.live.preview import server_command
+
+    assert server_command("asgi", "shop.main:app", 8000) == [
+        "python",
+        "-m",
+        "uvicorn",
+        "shop.main:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+    ]
+    assert server_command("wsgi", "shop.wsgi:application", 8000) == [
+        "python", "-m", "gunicorn", "shop.wsgi:application", "--bind", "0.0.0.0:8000",
+        "--workers", "1", "--worker-tmp-dir", "/tmp"]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("kind", "app"),
+    [("asgi", "shop:app --reload"), ("asgi", "shop;rm -rf /:app"), ("asgi", "shop"),
+     ("cgi", "shop:app"), ("wsgi", "1shop:app")],
+)  # fmt: skip
+def test_anything_else_is_refused(kind, app):
+    from tracerepro.live.preview import server_command
+
+    with pytest.raises(ValueError):
+        server_command(kind, app, 8000)
+
+
+@pytest.mark.parametrize("path", ["health", "/../x", "//x", "/a?b=1", "/a b"])
+def test_the_health_path_is_checked(path):
+    from tracerepro.live.preview import check_health_path
+
+    with pytest.raises(ValueError):
+        check_health_path(path)

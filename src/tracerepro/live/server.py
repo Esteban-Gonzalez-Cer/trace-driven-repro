@@ -17,10 +17,8 @@
    `--max-jobs` payloads in its life, so a loop cannot spend the Claude plan.
 
 The routing tag is removed before the run, so the model sees the payload as the benchmark did.
-With `--publish` (`make demo-serve PUBLISH=1`), a patch that ran clean becomes a draft pull
-request on the owner's demo repository, built on the crash's `release` commit (`publisher.py`);
-the server refuses to start if the repository fails its checks (each crash's release is checked
-when its job publishes).
+This server only runs B2 and reports; draft pull requests are opened by the live backend, on a
+linked project's own repository (`backend.py`, `github_app.py`).
 """
 
 from __future__ import annotations
@@ -44,7 +42,6 @@ from tracerepro.experiment import RunConfig, load_config
 from tracerepro.live.env_file import read_env_file, require
 from tracerepro.live.jobs import LIVE_DIR, Job, run_job, short_message, summarize
 from tracerepro.live.payload_check import MAX_BYTES, PayloadRejected, check_payload, without_tags
-from tracerepro.live.publisher import GitHubError, Publisher, PublishRefused, PublishSettings
 
 HOST = "127.0.0.1"
 PORT = 8765
@@ -175,18 +172,11 @@ def create_app(service: LiveService, *, clients: frozenset[str] = LOOPBACK) -> F
     return app
 
 
-def b2_runner(config: RunConfig, publisher: Publisher | None = None, **run_kw: Any) -> Runner:
-    """Run B2 on the payload; with a publisher, open a draft PR when the patch ran clean."""
+def b2_runner(config: RunConfig, **run_kw: Any) -> Runner:
+    """Run B2 on the payload and summarize the result."""
 
     def run(job: Job, manifest: Manifest, payload: dict[str, Any]) -> dict[str, Any]:
-        result = run_job(job, manifest, config, payload, **run_kw)
-        summary = summarize(result)
-        if publisher is not None:
-            try:
-                summary["pr"] = publisher.publish(job.id, manifest, result, payload)
-            except (PublishRefused, GitHubError) as exc:
-                summary["publish"] = f"not published: {exc}"[:300]
-        return summary
+        return summarize(run_job(job, manifest, config, payload, **run_kw))
 
     return run
 
@@ -198,18 +188,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--config", type=Path, default=DEMO_CONFIG)
     parser.add_argument("--port", type=int, default=PORT)
     parser.add_argument("--max-jobs", type=int, default=MAX_JOBS)
-    parser.add_argument(
-        "--publish", action="store_true", help="open draft PRs on DEMO_REPO (the demo repo)"
-    )
     args = parser.parse_args(argv)
     config = load_config(args.config)
     secret = require(read_env_file({SECRET_KEY}), SECRET_KEY, min_length=MIN_SECRET)
-    publisher = None
-    if args.publish:
-        publisher = Publisher(PublishSettings.from_env_file())
-        target = publisher.check_target()  # the repository rules: refuse to start, not per job
-        print(f"draft PRs go to {target.repo}, base {target.base} at {target.base_sha[:12]}")
-    runner = b2_runner(config, publisher)
+    runner = b2_runner(config)
     service = LiveService(config, secret.encode(), runner, max_jobs=args.max_jobs)
     uvicorn.run(create_app(service), host=HOST, port=args.port, log_level="info")
 

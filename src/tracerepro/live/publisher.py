@@ -1,17 +1,17 @@
-"""The live demo's draft-PR publisher (spec §10, development plan §8.3).
+"""The live demo's draft-PR publisher (spec §10, development plan §8.3; C3 for projects).
 
-It opens one **draft** pull request on the owner's own demo repository (`bookstore-demo`, a small
-app with planted bugs) with the patch, the model's crash check as a regression test, and the
-model's short explanation of the cause. It talks to GitHub's REST API with the standard library,
-and is the only code that holds the token.
+It opens one **draft** pull request on the repository of the project that crashed, with the
+patch, the model's crash check as a regression test, and the model's short explanation of the
+cause. It talks to GitHub's REST API with the standard library.
 
 Rules, each checked before anything is written:
 
-- **The owner's demo repository only.** The repository must be exactly `DEMO_REPO` (not renamed
-  or moved), belong to the token's user, not be a fork, not be archived, and carry the GitHub
-  topic `tracerepro-demo`, a marker the owner sets by hand. The pull request goes from a new
-  `tracerepro/{job}` branch to `DEMO_BASE` (`main`) of that same repository; no other repository
-  is ever a target.
+- **The owner's own repository only.** The target is a linked project's repository, looked up by
+  GitHub's number for it (so a rename cannot redirect it): its name must still be the one synced
+  from GitHub, it must belong to the owner's personal account (`GITHUB_OWNER`), and it must not
+  be a fork or archived. The token is the GitHub App's installation token for that one
+  repository (`github_app.py`), so it cannot write anywhere else either. The pull request goes
+  from a new `tracerepro/{job}` branch to the project's branch of that same repository.
 - **The code the patch was made for.** A crash event names the commit the running app was built
   from (`release`). It must be a full 40-hex SHA, exist in the repository and be in the base
   branch's history (GitHub's compare API says `ahead` or `identical`), so a commit pushed to
@@ -23,9 +23,9 @@ Rules, each checked before anything is written:
 - **Nothing the model or the app wrote is read as markup or as a command.** The explanation and
   the replayed response go into fenced text blocks; `@` mentions and `#123` references are broken
   so no one is notified and no issue is linked. The title and commit message are ours.
-- **The token stays here.** It is read from `.env` (never `os.environ`), sent only to
-  `api.github.com` (redirects are refused, so it cannot follow one elsewhere), and removed
-  from every error message.
+- **The token stays here.** It lives in memory only, is sent only to `api.github.com`
+  (redirects are refused, so it cannot follow one elsewhere), and is removed from every error
+  message.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
@@ -46,15 +46,11 @@ from urllib.parse import quote, urlsplit
 
 from tracerepro.agent.pipeline import AgentResult
 from tracerepro.dataset.manifest import Manifest
-from tracerepro.live.env_file import read_env_file, require
 from tracerepro.sandbox.runner import Workspace
 from tracerepro.sandbox.validator import ApplyStatus, apply_patch, validate
 
 API = "https://api.github.com"
 API_HOST = "api.github.com"
-TOKEN_KEY, REPO_KEY, BASE_KEY = "GITHUB_DEMO_TOKEN", "DEMO_REPO", "DEMO_BASE"
-DEFAULT_BASE = "main"
-TOPIC = "tracerepro-demo"
 CHECK_PATH = "tests/test_tracerepro_regression.py"
 BRANCH_PREFIX = "tracerepro/"
 EXPLANATION_LIMIT = 1_000
@@ -64,10 +60,12 @@ _REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
 _BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,100}")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _JOB = re.compile(r"[0-9a-f]{12}")
+_OWNER = re.compile(r"[A-Za-z0-9-]{1,39}")
 _ZWSP = "​"  # zero-width space: breaks a mention or a reference without hiding the text
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 Opener = Callable[..., Any]
+Token = str | Callable[[], str]
 
 
 class PublishRefused(RuntimeError):
@@ -92,44 +90,47 @@ def default_opener() -> Opener:
 
 
 @dataclass(frozen=True)
-class PublishSettings:
-    repo: str
-    base: str = DEFAULT_BASE
-    token: str = field(default="", repr=False)
+class RepoTarget:
+    """Where a project's draft PRs go: GitHub's number for the repository, the name it had when
+    synced, the branch the PR targets, and the owner's login (`GITHUB_OWNER`)."""
+
+    repo_id: int
+    full_name: str
+    base: str
+    owner: str
 
     def __post_init__(self) -> None:
-        if not _REPO.fullmatch(self.repo) or ".." in self.repo:
-            raise ValueError(f"{REPO_KEY} must be owner/name, not {self.repo[:60]!r}")
+        if not isinstance(self.repo_id, int) or isinstance(self.repo_id, bool) or self.repo_id <= 0:
+            raise ValueError("the repository number must be a positive integer")
+        if not _REPO.fullmatch(self.full_name) or ".." in self.full_name:
+            raise ValueError(f"the repository must be owner/name, not {self.full_name[:60]!r}")
         if not _BRANCH.fullmatch(self.base) or ".." in self.base:
-            raise ValueError(f"{BASE_KEY} is not a branch name")
-
-    @classmethod
-    def from_env_file(cls, path: Path | None = None) -> PublishSettings:
-        keys = {TOKEN_KEY, REPO_KEY, BASE_KEY}
-        values = read_env_file(keys) if path is None else read_env_file(keys, path)
-        return cls(
-            repo=require(values, REPO_KEY),
-            base=values.get(BASE_KEY, DEFAULT_BASE),
-            token=require(values, TOKEN_KEY, min_length=20),
-        )
+            raise ValueError("the base is not a branch name")
+        if not _OWNER.fullmatch(self.owner):
+            raise ValueError("the owner is not a GitHub login")
 
 
 class GitHub:
     """A small REST client: JSON in and out, one host, no redirects, the token kept out of
     every message."""
 
-    def __init__(self, token: str, *, opener: Opener | None = None, api: str = API) -> None:
+    def __init__(self, token: Token, *, opener: Opener | None = None, api: str = API) -> None:
         if urlsplit(api).hostname not in (API_HOST, "127.0.0.1", "localhost"):
             raise ValueError("GitHub calls go to api.github.com only")
-        self._token = token
+        self._token = token  # a string, or a function giving the current one (short-lived tokens)
+        self._last = token if isinstance(token, str) else ""
         self._open = opener or default_opener()
         self._api = api.rstrip("/")
 
     def __repr__(self) -> str:
         return "GitHub(<token hidden>)"
 
+    def _current(self) -> str:
+        self._last = self._token() if callable(self._token) else self._token
+        return self._last
+
     def scrub(self, text: str) -> str:
-        return text.replace(self._token, "<token>") if self._token else text
+        return text.replace(self._last, "<token>") if self._last else text
 
     def request(self, method: str, path: str, body: Mapping[str, Any] | None = None) -> Any:
         segments = path.split("?", 1)[0].split("/")[1:]
@@ -142,7 +143,7 @@ class GitHub:
             raise ValueError(f"bad API path {path[:80]!r}")
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self._api + path, data=data, method=method)
-        req.add_header("Authorization", f"Bearer {self._token}")
+        req.add_header("Authorization", f"Bearer {self._current()}")
         req.add_header("Accept", "application/vnd.github+json")
         req.add_header("X-GitHub-Api-Version", "2022-11-28")
         req.add_header("User-Agent", "trace-driven-repro-demo")
@@ -305,56 +306,62 @@ class Target:
     release: str | None = None  # the commit the patch is built on, in the base's history
 
 
+def check_owned(repo: Mapping[str, Any], target: RepoTarget) -> str:
+    """GitHub's record of a repository (`GET /repositories/{id}`) against the owner rule; the
+    repository's name, or `PublishRefused`."""
+    name = str(repo.get("full_name", ""))
+    owner = repo.get("owner") or {}
+    if repo.get("id") != target.repo_id or name.lower() != target.full_name.lower():
+        raise PublishRefused(
+            f"{target.full_name} is now {name[:140] or 'gone'} (renamed or moved): sync again"
+        )
+    if str(owner.get("login", "")).lower() != target.owner.lower() or owner.get("type") != "User":
+        raise PublishRefused(f"{name} does not belong to {target.owner}'s own account")
+    if repo.get("fork") is not False:
+        raise PublishRefused(f"{name} is a fork: draft PRs go to the owner's own repositories")
+    if repo.get("archived") is not False:
+        raise PublishRefused(f"{name} is archived")
+    return name
+
+
 class Publisher:
-    def __init__(self, settings: PublishSettings, github: GitHub | None = None) -> None:
-        self.settings = settings
-        self.gh = github or GitHub(settings.token)
+    def __init__(self, target: RepoTarget, github: GitHub) -> None:
+        self.target = target
+        self.gh = github
 
     def check_target(self, release_sha: str | None = None) -> Target:
         """The rules on where the PR goes and what it is built on; `PublishRefused` if one fails.
-        Without a release (the server's start-up check) only the repository rules are checked."""
+        Without a release only the repository rules are checked."""
         if release_sha is not None and (
             not isinstance(release_sha, str) or not _SHA.fullmatch(release_sha)
         ):
             raise PublishRefused("the crash's release is not a full commit SHA (40 hex digits)")
-        user = self.gh.request("GET", "/user")["login"]
-        repo = self.gh.request("GET", f"/repos/{self.settings.repo}")
-        name = repo["full_name"]
-        if name.lower() != self.settings.repo.lower():
-            raise PublishRefused(f"{self.settings.repo} resolves to {name} (renamed or moved)")
-        if repo["owner"]["login"].lower() != str(user).lower():
-            raise PublishRefused(f"{name} does not belong to the token's user")
-        if repo.get("fork") is not False:
-            raise PublishRefused(f"{name} is a fork: the demo publishes to its own repository")
-        if repo.get("archived") is not False:
-            raise PublishRefused(f"{name} is archived")
-        topics = self.gh.request("GET", f"/repos/{name}/topics").get("names")
-        if not isinstance(topics, list) or TOPIC not in topics:
-            raise PublishRefused(f"{name} does not have the topic {TOPIC}")
-        ref = self.gh.request("GET", f"/repos/{name}/git/ref/heads/{quote(self.settings.base)}")
+        name = check_owned(self.gh.request("GET", f"/repositories/{self.target.repo_id}"),
+                           self.target)  # fmt: skip
+        ref = self.gh.request("GET", f"/repos/{name}/git/ref/heads/{quote(self.target.base)}")
         base_sha = ref["object"]["sha"]
         if release_sha is None:
-            return Target(name, self.settings.base, base_sha)
+            return Target(name, self.target.base, base_sha)
         self._in_history(name, release_sha)
-        return Target(name, self.settings.base, base_sha, release_sha)
+        return Target(name, self.target.base, base_sha, release_sha)
 
     def _in_history(self, repo: str, sha: str) -> None:
         """Refuse unless `sha` is a commit in the base branch's history."""
-        base = quote(self.settings.base)
+        base = quote(self.target.base)
         try:
             found = self.gh.request("GET", f"/repos/{repo}/git/commits/{sha}")
             compared = self.gh.request("GET", f"/repos/{repo}/compare/{sha}...{base}?per_page=1")
         except GitHubError as exc:
             if exc.status in (404, 422):
                 raise PublishRefused(
-                    f"the release {sha[:12]} is not a commit of {repo}:{self.settings.base}"
+                    f"the release {sha[:12]} is not a commit of {repo}:{self.target.base}"
                 ) from None
             raise
         status = compared.get("status")
         same = (found.get("sha"), compared.get("merge_base_commit", {}).get("sha"))
         if status not in ("ahead", "identical") or same != (sha, sha):
             raise PublishRefused(
-                f"the release {sha[:12]} is not in {repo}:{self.settings.base}'s history "
+                f"the release {sha[:12]} is not in {repo}:{self.target.base}'s history "
                 f"({str(status)[:20]})"
             )
 

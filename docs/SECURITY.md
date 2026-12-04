@@ -227,3 +227,35 @@ A crash payload or source file carrying hidden instructions could try to use the
 
 Whatever the model writes is still untrusted: patches go through the validator, scanner and
 sandbox like any other patch.
+
+## Projects and the live demo (Phase 6)
+
+The live demo reaches outside the Mac, so each link is limited on its own:
+
+- **The Mac accepts no connection from the internet.** Crash reports go to a Supabase function
+  (per-project key compared in constant time, 1 MB caps before and after unzipping, events only,
+  per-project rate and backlog limits) and the Mac pulls them; dashboard buttons are rows the Mac
+  pulls and checks again (known names, exact arguments, not stale).
+- **The GitHub App's private key stays on the Mac**, in a file only its owner can read (refused
+  otherwise, and refused if it is a link or under 2048 bits). Each job gets a 1-hour token for one
+  repository, with contents and pull-request permissions only; the Mac checks GitHub's answer
+  (scope, permissions, that one repository) before using it. Tokens are kept in memory only, sent
+  only to api.github.com, never across a redirect, and removed from error messages.
+- **Only the owner's repositories.** Listed and checked by GitHub's own answer: owner is
+  `GITHUB_OWNER` and a person, not a fork, not archived, looked up by its number (so a renamed or
+  transferred repository is caught). Pull requests are drafts, on a new branch, never merged.
+- **Private clones** get the token through git's environment, never in the address, the command
+  line or the clone's settings, and git may not follow a redirect with it. Docker never receives
+  a token: images are built from files written on the host.
+- **Health checks cannot be aimed inside a network.** A project's address must be `https://` and
+  a public host name (the database and the page both check); the Mac resolves it, refuses it
+  unless every address is public (no private, loopback, link-local, shared, reserved or multicast
+  range, so no cloud metadata address), connects to the checked address with the name for TLS,
+  never follows a redirect, waits 3 seconds and reads at most 64 KB.
+- **Project settings cannot become commands.** The app is `module:attribute` (a pattern with no
+  spaces or symbols), the paths have no `..`, and the server starts from an argument list, never
+  a shell, inside the same sandbox as the benchmark (no internet).
+- **The traffic simulator only talks to `http://127.0.0.1`**, for the one project given on the
+  backend's command line, and stops by itself after 10 minutes.
+- **The dashboard holds public values only** (Supabase address, publishable key, the App's
+  slug); its build fails if it finds anything that looks like a secret or a private key.

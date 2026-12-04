@@ -15,12 +15,18 @@ afterwards, whatever happens.
 The replay runs twice, on the release as it is and on the fixed tree, so "500 before, 200 after"
 is shown rather than assumed. A request that depended on earlier ones (a cart made before, say)
 does not crash a fresh app, and the result says so instead of claiming a fix.
+
+Since C4 the app is a project's: an ASGI app (FastAPI, Starlette, Django's ASGI) starts with
+`python -m uvicorn <module:attr>`, a WSGI app (Flask, Django's WSGI) with `python -m gunicorn`,
+both from an argument list (never a shell), and the replay waits on the project's health path.
+The module and the path are checked here as strictly as the database checks them.
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import re
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,13 +45,38 @@ START_TIMEOUT_S = 30.0
 RUN_TIMEOUT_S = 90.0
 BODY_LIMIT = 2_000
 _API_ERRORS = (docker.errors.APIError, requests.exceptions.RequestException)
+_MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,59}(\.[A-Za-z_][A-Za-z0-9_]{0,59}){0,5}"
+                     r":[A-Za-z_][A-Za-z0-9_]{0,59}")  # fmt: skip
+_HEALTH = re.compile(r"/[A-Za-z0-9._~/-]{0,199}")
+SERVER_KINDS = ("asgi", "wsgi")
+
+
+def server_command(kind: str, app: str, port: int) -> list[str]:
+    """How the preview starts the app: an argument list, checked, never a shell line."""
+    if not _MODULE.fullmatch(app):
+        raise ValueError("the app must be module:attribute")
+    if not isinstance(port, int) or not 1024 <= port <= 65535:
+        raise ValueError("bad port")
+    if kind == "asgi":
+        return ["python", "-m", "uvicorn", app, "--host", "0.0.0.0", "--port", str(port)]
+    if kind == "wsgi":
+        return ["python", "-m", "gunicorn", app, "--bind", f"0.0.0.0:{port}", "--workers", "1",
+                "--worker-tmp-dir", "/tmp"]  # fmt: skip
+    raise ValueError("the server kind must be asgi or wsgi")
+
+
+def check_health_path(path: str) -> str:
+    if not _HEALTH.fullmatch(path) or ".." in path or "//" in path:
+        raise ValueError("the health path must be a plain absolute path")
+    return path
+
 
 # Runs in the one-shot container (`python -I -c`), with argv: host, port, request JSON, marker,
-# start timeout. Only the standard library; prints one marked JSON line.
+# start timeout, health path. Only the standard library; prints one marked JSON line.
 REPLAY_SCRIPT = r"""
 import json, sys, time, urllib.error, urllib.request
 host, port, raw, marker = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
-wait = float(sys.argv[5])
+wait, health = float(sys.argv[5]), sys.argv[6]
 def say(**data):
     print(marker + json.dumps(data), flush=True)
     sys.exit(0)
@@ -55,7 +86,7 @@ opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 deadline = time.monotonic() + wait
 while True:
     try:
-        opener.open(base + "/health", timeout=2).read()
+        opener.open(base + health, timeout=2).read()
         break
     except Exception:
         if time.monotonic() > deadline:
@@ -170,11 +201,15 @@ def replay_once(
     *,
     app: str,
     port: int = PREVIEW_PORT,
+    server_kind: str = "asgi",
+    health_path: str = "/health",
     client: docker.DockerClient | None = None,
     limits: PreviewLimits = PREVIEW_LIMITS,
     timeout_s: float = RUN_TIMEOUT_S,
 ) -> Reply:
     """Start the app from `tree` on an internal network, send `request` once, tear it all down."""
+    command = server_command(server_kind, app, port)
+    health = check_health_path(health_path)
     client = client or docker.from_env()
     tag = secrets.token_hex(6)
     net_name, app_name = f"tracerepro-preview-{tag}", f"tracerepro-app-{tag}"
@@ -184,14 +219,13 @@ def replay_once(
     started: list[Any] = []
     try:
         started.append(client.containers.run(
-            image, ["python", "-m", "uvicorn", app, "--host", "0.0.0.0", "--port", str(port)],
-            name=app_name, network=net_name, working_dir=REPO_MOUNT, detach=True,
+            image, command, name=app_name, network=net_name, working_dir=REPO_MOUNT, detach=True,
             volumes={str(tree.resolve()): {"bind": REPO_MOUNT, "mode": "ro"}},
             **_hardened(limits),
         ))  # fmt: skip
         replayer = client.containers.run(
             image, ["python", "-I", "-c", REPLAY_SCRIPT, app_name, str(port),
-                    json.dumps(request.to_dict()), marker, str(START_TIMEOUT_S)],
+                    json.dumps(request.to_dict()), marker, str(START_TIMEOUT_S), health],
             network=net_name, detach=True, **_hardened(limits),
         )  # fmt: skip
         started.append(replayer)

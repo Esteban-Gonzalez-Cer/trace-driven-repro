@@ -1,4 +1,4 @@
-import type { EventState, IncidentStatus } from "./types";
+import type { EventState, IncidentStatus, Project, ProjectStatus } from "./types";
 
 export const DAILY_FIX_CAP = 5; // the backend's max_fixes_per_day (src/tracerepro/live/incidents.py)
 
@@ -63,4 +63,46 @@ export function safePrUrl(url: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+export const PROJECT_LABEL: Record<ProjectStatus, string> = {
+  checking: "Checking…",
+  ready: "Ready",
+  error: "Needs attention",
+};
+
+export const PROJECT_TONE: Record<ProjectStatus, "busy" | "ok" | "bad"> = {
+  checking: "busy",
+  ready: "ok",
+  error: "bad",
+};
+
+/** The address the project's Sentry SDK sends crashes to (the public receiver, C2). */
+export function dsnFor(supabaseUrl: string, project: Pick<Project, "id" | "dsn_key">): string {
+  const base = new URL(supabaseUrl);
+  return `${base.protocol}//${project.dsn_key}@${base.host}/functions/v1/ingest/${project.id}`;
+}
+
+/** The GitHub App's install page, where the owner picks its repositories. */
+export function appInstallUrl(slug: string | null): string | null {
+  return slug && /^[a-z0-9][a-z0-9-]{0,33}$/.test(slug) ? `https://github.com/apps/${slug}/installations/new` : null;
+}
+
+/** A link to a repository on GitHub, only for a plain owner/name. */
+export function repoUrl(fullName: string | undefined): string | null {
+  return fullName && /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(fullName) ? `https://github.com/${fullName}` : null;
+}
+
+/** The setup lines for the project's app (Render, Railway and Vercel name the commit). */
+export function setupSnippet(dsn: string): string {
+  return [
+    "import os",
+    "import sentry_sdk",
+    "",
+    "sentry_sdk.init(",
+    `    dsn="${dsn}",`,
+    '    release=os.environ.get("RENDER_GIT_COMMIT") or os.environ.get("RAILWAY_GIT_COMMIT_SHA")',
+    '    or os.environ.get("VERCEL_GIT_COMMIT_SHA") or os.environ.get("GIT_COMMIT_SHA"),',
+    ")",
+  ].join("\n");
 }
