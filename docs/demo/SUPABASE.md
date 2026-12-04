@@ -52,12 +52,26 @@ npx supabase link --project-ref <project-ref>
 ```
 
 ```bash
-npx supabase db push
+npx supabase db push --remote --dry-run
 ```
 
-`login` opens your browser once. `link` asks for the database password from step 1. `db push`
-creates the tables and rules from `supabase/migrations/`. Run `db push` again whenever a new
-migration file appears in that folder.
+```bash
+npx supabase db push --remote
+```
+
+`login` opens your browser once. `link` asks for the database password from step 1 and remembers
+the project (in `supabase/.temp/`, which git ignores). `db push --remote` creates the tables and
+rules from `supabase/migrations/` in the linked online project; `--dry-run` first lists the
+migration files it would apply, without changing anything. Run it again whenever a new migration
+file appears in that folder.
+
+Two things to watch:
+
+- Without `--remote`, the tool targets the throwaway **local** copy in Docker instead and fails
+  with `connection refused` on `127.0.0.1:54322` when that copy is not running.
+- Run it from a checkout that has `supabase/migrations/` (the `main` branch once this guide's pull
+  request is merged, then `git pull`). If the dry run lists no migration, you are in a checkout
+  without them.
 
 Then, in the Supabase dashboard:
 
