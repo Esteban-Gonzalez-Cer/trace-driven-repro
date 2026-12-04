@@ -1,4 +1,4 @@
-.PHONY: help setup lint fmt typecheck test test-docker build-images validate-gold llm-smoke run-benchmark analyze export-results demo-serve demo-send
+.PHONY: help setup lint fmt typecheck test test-docker build-images validate-gold llm-smoke run-benchmark analyze export-results demo-serve demo-send demo-backend
 
 help:
 	@echo "setup         install dev environment and pre-commit hooks"
@@ -14,6 +14,7 @@ help:
 	@echo "export-results write benchmark/results from a run folder (RUN=runs/<run_id>)"
 	@echo "demo-serve    live demo: webhook receiver on 127.0.0.1:8765 (uses plan + Docker per job)"
 	@echo "demo-send     live demo: sign and send werkzeug-3110's payload, then follow the job"
+	@echo "demo-backend  live demo: crash intake, incidents, uptime, commands (MEMORY=1: no Supabase)"
 
 setup:
 	uv sync
@@ -75,3 +76,6 @@ demo-serve:
 
 demo-send:
 	uv run python scripts/demo-send.py --wait
+
+demo-backend:
+	uv run python -m tracerepro.live.backend $(if $(MEMORY),--memory,)
