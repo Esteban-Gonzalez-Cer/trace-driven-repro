@@ -11,6 +11,7 @@ import pytest
 
 from tracerepro.live.store import (
     MemoryStore,
+    Repo,
     StoreError,
     SupabaseStore,
     check_project_url,
@@ -37,17 +38,20 @@ def supabase(fake: FakeRest) -> SupabaseStore:
 
 
 def test_the_key_goes_only_in_the_apikey_header():
-    fake = FakeRest([{"id": 4, "fingerprint": "f", "status": "new", "event_count": 2}])
-    incident = supabase(fake).find_incident("KeyError@shop/a.py:f")
+    fake = FakeRest([{"id": 4, "fingerprint": "f", "status": "new", "event_count": 2,
+                      "project_id": 3}])  # fmt: skip
+    incident = supabase(fake).find_incident(3, "KeyError@shop/a.py:f")
     assert incident is not None and incident.id == 4 and incident.release_sha is None
     [request] = fake.requests
     assert str(request.url).startswith("https://abcdefghijklmnop.supabase.co/rest/v1/incidents?")
     assert request.url.params["fingerprint"] == "eq.KeyError@shop/a.py:f"
+    assert request.url.params["project_id"] == "eq.3" and incident.project_id == 3
     assert request.headers["apikey"] == SECRET and "authorization" not in request.headers
 
 
 def test_writes_ask_for_what_they_need():
-    fake = FakeRest([{"id": 9, "fingerprint": "f", "status": "new", "event_count": 1}])
+    fake = FakeRest([{"id": 9, "fingerprint": "f", "status": "new", "event_count": 1,
+                      "project_id": 1}])  # fmt: skip
     store = supabase(fake)
     assert store.create_incident({"fingerprint": "f"}).id == 9
     store.add_event(9, "detected", "info", "m" * 3000, {"a": 1})
@@ -126,7 +130,7 @@ def test_only_a_secret_key_is_taken(tmp_path: Path):
 def monitor(handler: Any, store: Any = None) -> tuple[UptimeMonitor, MemoryStore]:
     store = store or MemoryStore()
     url = "http://127.0.0.1:8100/health"
-    return UptimeMonitor(store, url, transport=httpx.MockTransport(handler)), store
+    return UptimeMonitor(store, url, 1, transport=httpx.MockTransport(handler)), store
 
 
 @pytest.mark.parametrize(
@@ -143,6 +147,7 @@ def test_uptime_checks(reply, ok, error):
     assert check.check_once() is ok
     [row] = store.uptime
     assert (row["ok"], row["error"]) == (ok, error) and row["latency_ms"] >= 0
+    assert row["project_id"] == 1
 
 
 def test_an_unreachable_app_is_down():
@@ -169,3 +174,70 @@ def test_a_store_failure_does_not_stop_the_monitor():
 def test_the_health_url_is_loopback_only(url):
     with pytest.raises(ValueError):
         check_health_url(url)
+
+
+PROJECT_ROW = {
+    "id": 2, "name": "shop", "repo_id": 77, "branch": "main", "python_version": "3.12",
+    "lock_file": "requirements.lock", "server_kind": "wsgi", "app_module": "shop.app:app",
+    "health_path": "/up", "public_url": "https://shop.example.com", "status": "checking",
+    "github_repos": {"full_name": "owner/shop", "installation_id": 5, "private": True},
+}  # fmt: skip
+
+
+def test_projects_come_with_their_repository():
+    fake = FakeRest([PROJECT_ROW])
+    [project] = supabase(fake).projects("checking")
+    assert (project.full_name, project.installation_id, project.private) == ("owner/shop", 5, True)
+    assert (project.server_kind, project.app_module, project.health_path) == (
+        "wsgi",
+        "shop.app:app",
+        "/up",
+    )
+    assert fake.requests[0].url.params["status"] == "eq.checking"
+    with pytest.raises(StoreError, match="bad project status"):
+        supabase(fake).projects("deleted")
+
+
+def test_a_project_status_is_written_with_its_message():
+    fake = FakeRest()
+    supabase(fake).set_project_status(2, "error", "x" * 2000)
+    body = json.loads(fake.requests[0].content)
+    assert body["status"] == "error" and len(body["status_message"]) == 1000
+    assert fake.requests[0].url.params["id"] == "eq.2"
+
+
+def test_repos_are_replaced_but_a_used_one_is_kept():
+    class Rest(FakeRest):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            reply = [PROJECT_ROW] if request.url.path.endswith("/projects") else []
+            return httpx.Response(200, json=reply)
+
+    fake = Rest()
+    supabase(fake).replace_repos([Repo(88, "owner/blog", "owner", False, "main", 5)])
+    upsert, _projects, delete = fake.requests
+    assert upsert.method == "POST" and json.loads(upsert.content)[0]["repo_id"] == 88
+    assert upsert.headers["prefer"].startswith("resolution=merge-duplicates")
+    assert delete.method == "DELETE" and delete.url.params["repo_id"] == "not.in.(77,88)"
+
+
+def test_raw_events_are_read_in_order_and_deleted_one_by_one():
+    fake = FakeRest([{"id": 5, "project_id": 2, "event": {"a": 1}},
+                     {"id": 6, "project_id": 2, "event": "not an object"}])  # fmt: skip
+    store = supabase(fake)
+    first, second = store.pending_raw_events()
+    assert (first.id, first.project_id, first.event) == (5, 2, {"a": 1})
+    assert second.event == {}  # handed on to be rejected, then deleted
+    store.delete_raw_event(5)
+    assert fake.requests[-1].method == "DELETE" and fake.requests[-1].url.params["id"] == "eq.5"
+
+
+def test_memory_store_keeps_incidents_apart_per_project():
+    store = MemoryStore()
+    a = store.add_project(Repo(1, "owner/a", "owner", False, "main", 5))
+    b = store.add_project(Repo(2, "owner/b", "owner", False, "main", 5))
+    store.create_incident({"project_id": a, "fingerprint": "f"})
+    store.create_incident({"project_id": b, "fingerprint": "f"})
+    assert store.find_incident(a, "f") != store.find_incident(b, "f")
+    with pytest.raises(StoreError, match="no such project"):
+        store.create_incident({"project_id": 99, "fingerprint": "f"})

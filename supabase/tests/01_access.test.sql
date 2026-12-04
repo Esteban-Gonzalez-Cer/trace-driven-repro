@@ -6,7 +6,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 
-select plan(56);
+select plan(58);
 
 -- ---------------------------------------------------------------------------
 -- Users (inserted directly into auth.users, as Supabase Auth would).
@@ -30,9 +30,20 @@ select lives_ok(
   'service role can add allowed emails'
 );
 select lives_ok(
-  $$ insert into public.incidents (id, fingerprint, exception_type, message, file, function, status, release_sha, pr_url)
+  $$ insert into public.github_repos (repo_id, full_name, owner, private, default_branch, installation_id)
+     values (101, 'owner/books', 'owner', false, 'main', 7) $$,
+  'service role can record a repository'
+);
+select lives_ok(
+  $$ insert into public.projects (id, name, repo_id, branch, app_module, public_url)
      overriding system value
-     values (1, 'fp-1', 'KeyError', 'isbn', 'app/books.py', 'get_book', 'fixing', 'abc1234', null) $$,
+     values (1, 'books', 101, 'main', 'app.main:app', 'https://books.example.com') $$,
+  'service role can create a project'
+);
+select lives_ok(
+  $$ insert into public.incidents (id, project_id, fingerprint, exception_type, message, file, function, status, release_sha, pr_url)
+     overriding system value
+     values (1, 1, 'fp-1', 'KeyError', 'isbn', 'app/books.py', 'get_book', 'fixing', 'abc1234', null) $$,
   'service role can insert an incident'
 );
 select lives_ok(
@@ -45,7 +56,7 @@ select lives_ok(
   'service role can insert a fix job'
 );
 select lives_ok(
-  $$ insert into public.uptime_checks (ok, status_code, latency_ms) values (true, 200, 31) $$,
+  $$ insert into public.uptime_checks (project_id, ok, status_code, latency_ms) values (1, true, 200, 31) $$,
   'service role can insert an uptime check'
 );
 select lives_ok(
@@ -188,7 +199,7 @@ select throws_ok(
   '42501', null, 'owner cannot delete commands'
 );
 select throws_ok(
-  $$ insert into public.incidents (fingerprint, exception_type) values ('fp-x', 'ValueError') $$,
+  $$ insert into public.incidents (project_id, fingerprint, exception_type) values (1, 'fp-x', 'ValueError') $$,
   '42501', null, 'owner cannot insert incidents'
 );
 select throws_ok(
