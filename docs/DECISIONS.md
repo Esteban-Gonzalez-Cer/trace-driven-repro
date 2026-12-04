@@ -633,6 +633,32 @@ model text, the token in `.env`, `api.github.com` only, no redirects).
   "not on its own" (404), and an empty patch as "still failing". It took about 25 s, and left no
   container or network behind.
 
+## 2026-12-04: The live demo's dashboard (S7)
+
+- **React, Vite and TypeScript, talking only to Supabase.** All reads and the one write (a
+  command row) go through row-level security as the signed-in user; the page holds only the
+  publishable key. The allow-list check on the page (`is_allowed()`) only picks which screen to
+  show: the database is the gate.
+- **The page refuses a secret key.** `readConfig` stops on an `sb_secret_` or service-role key,
+  and the build scans its output for secret keys, tokens, secret variable names and source maps
+  (`scripts/check-bundle.mjs`, also in CI). Why: a secret key in a public page would give
+  anyone full access to the database.
+- **Two Content-Security-Policies.** Vercel's header allows `*.supabase.co` (the header file
+  cannot know the project), and the build adds a `<meta>` policy naming the exact project. A
+  browser applies both, so the page can reach its own project and nothing else. No inline
+  scripts or styles, no outside fonts or images, no framing.
+- **Model and backend text is always plain text.** No `dangerouslySetInnerHTML`; React escapes
+  it. PR links are shown only for plain `https://github.com/` addresses (no username or
+  password in them); a test feeds an HTML payload in the model's explanation.
+- **Sign-in:** email and password (confirmation on, at least 10 characters with lower case,
+  upper case and a digit, checked again by Supabase), GitHub and Google, password reset; the PKCE
+  flow; one message for every failed sign-in, and the same answer to every reset request.
+- **Polling plus Realtime.** Realtime pushes incident and timeline changes; the overview also
+  polls (health every 10 s, the rest every 30 s), so a dropped live connection only slows it.
+- **A sample-data mode for development only** (`npm run dev:sample`), loaded behind
+  `import.meta.env.DEV`, so production builds leave it out; checked by building with the flag set.
+- **Supply chain:** exact versions and a lockfile, `npm ci`, install scripts off (`.npmrc`).
+
 ## 2026-12-05: Projects: linking the owner's own repositories (C1)
 
 The owner asked to connect repositories and deployed servers from the dashboard, as Vercel or
