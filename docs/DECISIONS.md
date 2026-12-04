@@ -563,6 +563,42 @@ model text, the token in `.env`, `api.github.com` only, no redirects).
   PR body says so with the status code ("200 OK"); the response body is the app's text, so it is
   capped and made inert like the model's.
 
+## 2026-12-04: Crash intake and incidents for the live demo (S3)
+
+- **The app uses the real Sentry SDK; we wrote the receiver.** The bookstore app reports with
+  the official SDK (3.x) to a Sentry-compatible endpoint in our backend (`live/ingest.py`),
+  not to a Sentry account. Nothing leaves the Mac except writes to Supabase. The endpoint
+  checks the DSN key in constant time, caps the body at 1 MB as sent and again while gzip is
+  undone (so a small compressed body cannot grow past the cap), reads only `event` items, and
+  answers 429 past 60 events a minute (the SDK backs off).
+- **An event is rebuilt into the payload the benchmark measured** (`live/sentry_event.py`), not
+  passed through. Frames run from the first in-app frame to the innermost; only in-app frames
+  keep source lines and variables; paths are repo-relative and must be library source;
+  addresses are masked; and every text is cut to `payload_check`'s limits, which the result must
+  pass. B2 was measured on that shape, and a raw SDK event carries much more (the SDK's details,
+  breadcrumbs, the request).
+- **Framework frames' variables are dropped, at the app and again here.** A check on 2026-12-04
+  found that the SDK attaches local variables to every frame, and the web framework's frames
+  hold the raw ASGI request, `Authorization` header and cookies included. The app's
+  `before_send` now drops them, and the converter would drop them anyway.
+- **The request is kept apart, for the replay only.** Its method, path, query and JSON body are
+  saved next to the payload on the Mac (`runs/live/incidents/<id>/`). They never reach the model
+  (the benchmark's payloads had no request) and never reach Supabase; the dashboard sees the
+  method and path. The SDK only captures the body on routes defined after `sentry_sdk.init`,
+  so the app now starts reporting before its routes are imported
+  (Esteban-Gonzalez-Cer/bookstore-demo#1).
+- **One incident per fingerprint:** the exception type plus the innermost in-app file and
+  function. A new fingerprint queues one fix; a known one only counts. Fixes run one at a time,
+  at most 5 a UTC day, counted in Supabase so a restart does not reset the cap. A failed fix is
+  not retried unless a person asks (`retry_fix`), within the same cap.
+- **Dashboard buttons are pulled, not pushed.** The backend polls `commands` every 3 s. It runs
+  only the three known names with exactly their arguments, refuses a command older than 5
+  minutes, and logs who asked. The Mac never accepts a connection from the internet.
+- **The Supabase secret key** is read from `.env` only, sent only to
+  `https://<ref>.supabase.co` (or the local stack on loopback), in the `apikey` header and
+  never as a Bearer token (Supabase's guidance for its non-JWT keys). It never crosses a
+  redirect and is scrubbed from errors.
+
 ## Open (spec §16)
 
 - Real deadline (the plan assumes 12 weeks from 2026-11-01).
