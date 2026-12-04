@@ -22,8 +22,12 @@ _PYTHON_RE = re.compile(r"^3\.\d{1,2}(\.\d{1,2})?$")
 _GITHUB_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
 LOCAL_PREFIX = "local:"
 
-REQUIRED = ("id", "repo", "c_bug", "c_fix", "python_version", "image_tag")
+REQUIRED = ("id", "repo", "c_bug", "python_version", "image_tag")
+# `c_fix` is optional only for the live demo's own app, which has no maintainers' fix: such a
+# manifest can be built and given to the agent, never graded. Every benchmark manifest has one
+# (tests/dataset/test_manifest.py pins it).
 OPTIONAL = (
+    "c_fix",
     "issue_url",
     "fix_date",
     "target_exception",
@@ -56,7 +60,7 @@ class Manifest:
     id: str
     repo: str
     c_bug: str
-    c_fix: str
+    c_fix: str | None
     python_version: str
     image_tag: str
     issue_url: str | None = None
@@ -74,6 +78,13 @@ class Manifest:
     deps_lock: str | None = None
     notes: str = ""
     source_path: Path | None = field(default=None, compare=False)
+
+    @property
+    def fix_commit(self) -> str:
+        """`c_fix`, for the evaluator: a live manifest has none and is never graded."""
+        if self.c_fix is None:
+            raise ManifestError(f"{self.id}: no fix commit; a live manifest is never graded")
+        return self.c_fix
 
     @property
     def base_image(self) -> str:
@@ -115,10 +126,13 @@ def parse_manifest(data: Any, source_path: Path | None = None) -> Manifest:
     repo = data["repo"]
     if not (repo.startswith(LOCAL_PREFIX) or _GITHUB_RE.match(repo)):
         raise ManifestError(f"repo must be 'owner/name' or 'local:<path>', got {repo!r}")
-    for key in ("c_bug", "c_fix"):
-        if not _SHA_RE.match(data[key]):
+    c_fix = data.get("c_fix")
+    for key, sha in (("c_bug", data["c_bug"]), ("c_fix", c_fix)):
+        if key == "c_fix" and sha is None:
+            continue
+        if not isinstance(sha, str) or not _SHA_RE.match(sha):
             raise ManifestError(f"{key} must be a full 40-character commit hash")
-    if data["c_bug"] == data["c_fix"]:
+    if data["c_bug"] == c_fix:
         raise ManifestError("c_bug and c_fix must differ")
     if not _PYTHON_RE.match(data["python_version"]):
         raise ManifestError(f"invalid python_version {data['python_version']!r}")
@@ -154,7 +168,7 @@ def parse_manifest(data: Any, source_path: Path | None = None) -> Manifest:
         id=bug_id,
         repo=repo,
         c_bug=data["c_bug"],
-        c_fix=data["c_fix"],
+        c_fix=c_fix,
         python_version=data["python_version"],
         image_tag=data["image_tag"],
         issue_url=data.get("issue_url"),
@@ -191,8 +205,10 @@ def load_manifest(path: Path) -> Manifest:
 def manifest_to_dict(m: Manifest) -> dict[str, Any]:
     """Plain data in field order, ready for YAML. Inverse of `parse_manifest`."""
     data: dict[str, Any] = {}
-    for key in (*REQUIRED[:4], *OPTIONAL, *REQUIRED[4:]):
+    for key in ("id", "repo", "c_bug", *OPTIONAL, "python_version", "image_tag"):
         value = getattr(m, key)
+        if key == "c_fix" and value is None:
+            continue
         if isinstance(value, TargetFrame):
             value = {"file": value.file, "function": value.function}
         elif isinstance(value, tuple):

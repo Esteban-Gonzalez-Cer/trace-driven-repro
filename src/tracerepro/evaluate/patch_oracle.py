@@ -102,9 +102,9 @@ class Verdict:
 
 def fix_test_files(manifest: Manifest, git_dir: Path) -> dict[str, bytes]:
     """Every test file the fix commit added or changed, as it is at `c_fix`."""
-    changed = changed_files(git_dir, manifest.c_bug, manifest.c_fix)
+    changed = changed_files(git_dir, manifest.c_bug, manifest.fix_commit)
     return {
-        path: show_file(git_dir, manifest.c_fix, path)
+        path: show_file(git_dir, manifest.fix_commit, path)
         for path, (status, _, _) in sorted(changed.items())
         if is_test_path(path) and status != "D"
     }
@@ -116,13 +116,13 @@ def bug_repo(manifest: Manifest, work_dir: Path = DEFAULT_WORK_DIR) -> Path:
         manifest.repo_location(),
         work_dir / "repos",
         clone_name(manifest.repo),
-        [manifest.c_bug, manifest.c_fix],
+        [manifest.c_bug, manifest.fix_commit],
     )
 
 
 def gold_diff(manifest: Manifest, git_dir: Path) -> str:
     """The human fix restricted to source files (`gold_files_full`; Amendments 1 and 3)."""
-    return diff(git_dir, manifest.c_bug, manifest.c_fix, list(manifest.gold_files_full))
+    return diff(git_dir, manifest.c_bug, manifest.fix_commit, list(manifest.gold_files_full))
 
 
 def ensure_image(manifest: Manifest, client: docker.DockerClient, work_dir: Path) -> None:

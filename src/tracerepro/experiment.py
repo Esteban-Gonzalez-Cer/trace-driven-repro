@@ -217,7 +217,7 @@ def evaluate(manifest: Manifest, result: AgentResult) -> tuple[dict[str, Any], s
     git_dir = bug_repo(manifest)
     # Whether the agent was shown the lines the maintainers changed for the crash (Amendment 5;
     # `gold_files` is the crash-only part of the fix, Amendment 1).
-    crash_fix = diff(git_dir, manifest.c_bug, manifest.c_fix, list(manifest.gold_files))
+    crash_fix = diff(git_dir, manifest.c_bug, manifest.fix_commit, list(manifest.gold_files))
     data: dict[str, Any] = {
         "context_coverage": context_coverage(crash_fix, result.context.get("shown_lines", {}))
     }

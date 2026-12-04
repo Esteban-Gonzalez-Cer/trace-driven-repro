@@ -57,6 +57,24 @@ def ensure_clone(location: str, cache_dir: Path, name: str, commits: list[str]) 
     return git_dir
 
 
+def fetch_branch(git_dir: Path, location: str, branch: str) -> str:
+    """Fetch `branch` of `location` into `refs/tracerepro/{branch}` and return that ref."""
+    if not re.fullmatch(r"[A-Za-z0-9._/-]{1,100}", branch) or ".." in branch:
+        raise RepoError(f"bad branch name {branch[:40]!r}")
+    ref = f"refs/tracerepro/{branch}"
+    _git(["--git-dir", str(git_dir), "fetch", "--quiet", location, f"+refs/heads/{branch}:{ref}"])
+    return ref
+
+
+def is_ancestor(git_dir: Path, sha: str, ref: str) -> bool:
+    """Whether commit `sha` is in the history of `ref` (or is `ref` itself)."""
+    try:
+        _git(["--git-dir", str(git_dir), "merge-base", "--is-ancestor", sha, ref])
+    except RepoError:
+        return False
+    return True
+
+
 def materialize(git_dir: Path, sha: str, dest: Path) -> None:
     """Write the tree of commit `sha` into `dest`, with no `.git`.
 

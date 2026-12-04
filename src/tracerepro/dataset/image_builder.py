@@ -95,7 +95,7 @@ def prepare_context(manifest: Manifest, work_dir: Path) -> Path:
         manifest.repo_location(),
         work_dir / "repos",
         clone_name(manifest.repo),
-        [manifest.c_bug, manifest.c_fix],
+        [manifest.c_bug, *([manifest.c_fix] if manifest.c_fix else [])],
     )
     context = work_dir / "builds" / manifest.id / "context"
     if context.exists():

@@ -64,3 +64,12 @@ TODO: Phase 6. Must cover contamination, synthetic payloads, small N, oracle fal
 - **Tuned on already-seen bugs.** B2's settings were chosen in three practice rounds on the 35
   bugs of the first study, one trial each; old B was not tuned again. The fresh set measures
   both arms fairly, but B2 had a design phase old B did not.
+- **The live demo proves the plumbing, not accuracy.** Its six bugs were planted by us (with
+  Claude's help) in our own app and are fixed by the same family of model, so a fixed demo bug
+  says nothing about how often real bugs get fixed; Studies 1 and 2 measure that.
+- **The live replay sends one request to a fresh app.** A crash that needed earlier requests (a
+  cart filled before, a discount code applied before) does not happen again on its own, so the
+  replay reports "did not crash the app on its own" instead of a fix. Of the six demo bugs, the
+  catalog, search and orders crashes replay on their own; the cart, discount and checkout ones
+  depend on earlier requests. Those fixes are checked only by the app's tests and the model's
+  crash check.

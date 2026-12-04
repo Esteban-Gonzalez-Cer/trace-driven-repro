@@ -78,4 +78,4 @@ demo-send:
 	uv run python scripts/demo-send.py --wait
 
 demo-backend:
-	uv run python -m tracerepro.live.backend $(if $(MEMORY),--memory,)
+	uv run python -m tracerepro.live.backend $(if $(MEMORY),--memory,) $(if $(FIX),--fix,) $(if $(PUBLISH),--publish,)
