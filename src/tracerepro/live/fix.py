@@ -230,11 +230,20 @@ class LiveFixer:
         })  # fmt: skip
 
     def ensure_image(self, manifest: Manifest) -> bool:
-        """Build the image unless it exists; whether it was built now."""
+        """Build the image unless it exists; whether it was built now.
+
+        The image builder reads the code from its own clone (`repos/<owner>__<name>.git`). That
+        clone is made here first, with the App's pass, so the builder finds the release already
+        there and never goes to GitHub without it (a private repository would fail)."""
         try:
             self.client.images.get(manifest.image_tag)
             return False
         except docker.errors.ImageNotFound:
+            try:
+                ensure_clone(self.location(), self.work_dir / "repos", clone_name(manifest.repo),
+                             [manifest.c_bug], env=self._git_env())  # fmt: skip
+            except RepoError:  # git's own message names folders on this Mac
+                raise FixStopped(f"could not read {self.app.repo} at the release") from None
             build_image(manifest, work_dir=self.work_dir, client=self.client)
             return True
 

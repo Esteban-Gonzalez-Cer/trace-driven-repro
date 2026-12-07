@@ -774,6 +774,21 @@ this one covers what a crash report (sender-controlled, or sent with a leaked DS
 - **Fixes that cannot run are refused before they count.** A release that is not a full commit,
   or a project that is not ready, no longer uses one of the day's fixes.
 
+## 2026-12-06: Pre-presentation audit, part B: fix jobs that cannot get stuck
+
+- **The fix worker survives anything.** A Supabase error while starting or ending a fix used to
+  kill the worker and leave the incident "fixing" forever (Retry refused it). Store errors are
+  now caught and logged; the next fix still runs.
+- **Restart recovery.** At start-up, fix jobs left queued or running are marked failed and their
+  incidents `not_fixed`, with a timeline note; a "fixing" incident with nothing running can be
+  retried.
+- **Git has a 10-minute limit** per command and ignores this Mac's saved git settings
+  (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`): no credential helper or LFS filter
+  runs, so the owner's own login is never used by accident.
+- **Private repositories build.** The image builder's clone is made first with the App's pass,
+  so the builder never fetches without it; dashboard messages show the home folder as `~`.
+- **The traffic simulator** keeps going after an odd reply.
+
 ## Open (spec §16)
 
 - Real deadline (the plan assumes 12 weeks from 2026-11-01).

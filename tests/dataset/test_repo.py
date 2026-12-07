@@ -98,3 +98,19 @@ def test_a_token_goes_to_git_through_the_environment_and_never_into_errors(tmp_p
     assert token not in str(info.value) and env["GIT_CONFIG_VALUE_0"] not in str(info.value)
     with pytest.raises(ValueError):
         github_auth_env("two words")
+
+
+def test_git_ignores_this_macs_saved_settings_and_has_a_time_limit(monkeypatch):
+    import tracerepro.dataset.repo as repo_mod
+
+    seen: list[dict[str, str]] = []
+
+    def stalled(args, **kw):
+        seen.append(kw["env"])
+        assert kw["timeout"] == repo_mod.GIT_TIMEOUT_S
+        raise subprocess.TimeoutExpired(args, kw["timeout"])
+
+    monkeypatch.setattr(repo_mod.subprocess, "run", stalled)
+    with pytest.raises(RepoError, match="took longer"):
+        repo_mod._git(["fetch", "x"])
+    assert seen[0]["GIT_CONFIG_GLOBAL"] == os.devnull and seen[0]["GIT_CONFIG_NOSYSTEM"] == "1"

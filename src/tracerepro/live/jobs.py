@@ -75,7 +75,11 @@ def summarize(result: AgentResult) -> dict[str, Any]:
 
 
 def short_message(exc: BaseException) -> str:
+    """One line for the dashboard: folders on this Mac are shown as `~`, never in full."""
     text = " ".join(str(exc).split())
+    home = str(Path.home())
+    if len(home) > 1:
+        text = text.replace(home, "~")
     return f"{type(exc).__name__}: {text}"[:MESSAGE_LIMIT]
 
 

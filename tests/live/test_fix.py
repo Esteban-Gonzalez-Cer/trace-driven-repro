@@ -255,6 +255,30 @@ def test_prepare_makes_a_live_manifest(shop_repo, tmp_path):
     assert lock is not None and lock.read_text().startswith("fastapi==")
 
 
+def test_the_image_build_reuses_a_clone_made_with_the_apps_pass(shop_repo, tmp_path, monkeypatch):
+    # The builder reads `repos/owner__shop.git`; it must already hold the release, fetched with
+    # the App's pass, so a private repository builds and git never goes out without it.
+    import docker
+
+    import tracerepro.live.fix as fix_mod
+
+    class NoImages:
+        class images:
+            @staticmethod
+            def get(tag: str) -> None:
+                raise docker.errors.ImageNotFound(tag)
+
+    built: list[str] = []
+    monkeypatch.setattr(fix_mod, "build_image", lambda m, **kw: built.append(m.id))
+    fixer = LocalFixer(shop_repo, tmp_path / "work")
+    fixer._client = NoImages()  # type: ignore[assignment]
+    release = git(shop_repo, "rev-parse", "HEAD")
+    manifest = fixer.prepare(release)
+    assert fixer.ensure_image(manifest) is True and built == [manifest.id]
+    builder_clone = tmp_path / "work" / "repos" / "owner__shop.git"
+    assert git(builder_clone, "cat-file", "-t", release) == "commit"
+
+
 def test_prepare_refuses_a_commit_outside_main(shop_repo, tmp_path):
     git(shop_repo, "switch", "-q", "-c", "elsewhere")
     (shop_repo / "x.py").write_text("x = 1\n")

@@ -126,6 +126,59 @@ def test_a_project_that_is_not_ready_uses_no_fix(tmp_path, status):
     assert f"the project is {status}, not ready" in store.events[-1]["message"]
 
 
+class FlakyStore(MemoryStore):
+    """A store whose writes fail while `down` is set, as during a Supabase outage."""
+
+    down = False
+
+    def update_fix_job(self, job_id: int, fields: dict[str, Any]) -> None:
+        if self.down:
+            raise RuntimeError("Supabase is unreachable")
+        super().update_fix_job(job_id, fields)
+
+
+def flaky_store() -> FlakyStore:
+    store = FlakyStore()
+    store.add_project(Repo(77, "owner/shop", "owner", False, "main", 5))
+    store.set_project_status(1, "ready", "checked")
+    return store
+
+
+def test_a_store_outage_during_a_fix_does_not_stop_the_worker(tmp_path):
+    ran: list[int] = []
+
+    def fixer(task: FixTask, store: Store) -> str:
+        ran.append(task.incident_id)
+        return "pr_opened"
+
+    store = flaky_store()
+    m, _ = manager(tmp_path, fixer, store=store)
+    store.down = True
+    m.receive(crash_event("a"), 1)  # cannot even start: no fix runs, nothing is raised
+    store.down = False
+    m.receive(crash_event("b"), 1)  # the next one still runs
+    assert ran == [2] and store.incidents[2]["status"] == "pr_opened"
+
+
+def test_a_fix_left_unfinished_is_closed_at_start_and_can_be_retried(tmp_path):
+    m, store = manager(tmp_path)  # no fixer: incidents stay new
+    m.receive(crash_event(), 1)
+    job = store.create_fix_job(1)  # as left by a backend stopped mid-fix
+    store.update_incident(1, {"status": "fixing"})
+    again, _ = manager(tmp_path, fixed, store=store)
+    assert again.recover() == 1
+    assert store.jobs[job]["state"] == "failed" and store.incidents[1]["status"] == "not_fixed"
+    assert "restarted" in store.events[-1]["message"]
+    assert again.recover() == 0
+
+
+def test_a_stale_fixing_incident_can_be_retried(tmp_path):
+    m, store = manager(tmp_path, fixed)
+    m.receive(crash_event(), 1)
+    store.update_incident(1, {"status": "fixing"})  # nothing runs here any more
+    assert m.request_fix(1, who="user-1").startswith("queued")
+
+
 def test_no_fixer_or_no_release_means_skipped(tmp_path):
     m, store = manager(tmp_path)
     m.receive(crash_event(), 1)

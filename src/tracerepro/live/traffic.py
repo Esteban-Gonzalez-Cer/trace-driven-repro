@@ -180,7 +180,7 @@ class TrafficSimulator:
         action = self.rng.choices(steps, weights=weights)[0]
         try:
             action(shopper)
-        except (httpx.HTTPError, ValueError) as exc:
+        except Exception as exc:  # an odd reply must not end the simulator
             log.debug("traffic: %s", type(exc).__name__)
         self.sent += 1
 

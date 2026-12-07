@@ -123,6 +123,8 @@ def main(argv: list[str] | None = None) -> None:
         fixer = LiveFixer(load_config(DEMO_CONFIG), token_for=token_for,
                           publisher_for=publisher_for)  # fmt: skip
     manager = IncidentManager(store, fixer, max_fixes_per_day=args.max_fixes_per_day)
+    if closed := manager.recover():
+        print(f"closed {closed} fix job(s) left unfinished by an earlier run")
     stop = threading.Event()
     local = frozenset({args.project_id}) if args.health_url else frozenset()
     traffic = TrafficSimulator(args.health_url, args.project_id) if args.health_url else None

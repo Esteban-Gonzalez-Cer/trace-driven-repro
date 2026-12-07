@@ -19,6 +19,21 @@ class RepoError(RuntimeError):
     """A git operation failed or a commit is missing."""
 
 
+GIT_TIMEOUT_S = 600  # a clone or fetch that stalls must not block the fix worker for good
+
+
+def _base_env() -> dict[str, str]:
+    """Git's environment: no prompts, and none of this Mac's saved git settings (no credential
+    helper, LFS filter or hook from ~/.gitconfig or the system config runs here)."""
+    return {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": os.environ.get("HOME", ""),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+
+
 def github_auth_env(token: str) -> dict[str, str]:
     """Git settings, as environment variables, that send `token` to github.com only and never
     follow a redirect (so it cannot be carried to another host)."""
@@ -42,18 +57,18 @@ def _scrub(text: str, env: dict[str, str] | None) -> str:
 
 
 def _git(args: list[str], *, env: dict[str, str] | None = None) -> str:
-    base = {
-        "PATH": os.environ.get("PATH", ""),
-        "HOME": os.environ.get("HOME", ""),
-        "GIT_TERMINAL_PROMPT": "0",
-    }
-    result = subprocess.run(
-        ["git", *args],
-        env={**base, **(env or {})},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["git", *args],
+            env={**_base_env(), **(env or {})},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=GIT_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        what = args[0] if args else ""
+        raise RepoError(f"git {what} took longer than {GIT_TIMEOUT_S} s") from None
     if result.returncode != 0:
         raise RepoError(_scrub(f"git {' '.join(args)} failed: {result.stderr.strip()}", env))
     return result.stdout
@@ -153,12 +168,16 @@ def changed_files(git_dir: Path, a: str, b: str) -> dict[str, tuple[str, int, in
 
 
 def show_file(git_dir: Path, sha: str, path: str) -> bytes:
-    result = subprocess.run(
-        ["git", "--git-dir", str(git_dir), "show", f"{sha}:{path}"],
-        env={"PATH": os.environ.get("PATH", ""), "GIT_TERMINAL_PROMPT": "0"},
-        capture_output=True,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["git", "--git-dir", str(git_dir), "show", f"{sha}:{path}"],
+            env=_base_env(),
+            capture_output=True,
+            check=False,
+            timeout=GIT_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        raise RepoError(f"git show took longer than {GIT_TIMEOUT_S} s") from None
     if result.returncode != 0:
         raise RepoError(f"git show {sha}:{path} failed: {result.stderr.decode(errors='replace')}")
     return result.stdout

@@ -136,3 +136,25 @@ def test_the_dashboard_buttons_reach_the_simulator() -> None:
     assert run["traffic_start"]({"project_id": 9}, "user-1") == ONLY_HERE
     none = handlers(IncidentManager(store, None), store, None)
     assert none["traffic_start"]({"project_id": 1}, "user-1") == ONLY_HERE
+
+
+def test_an_odd_reply_does_not_end_the_simulator() -> None:
+    def odd(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json=["not", "an", "object"])  # .get() would fail
+
+    sim = TrafficSimulator(HEALTH, 1, transport=httpx.MockTransport(odd), pace=0)
+    shopper = Shopper(sim._http, sim.rng)
+    for _ in range(50):
+        sim.step(shopper)
+    assert sim.sent == 50
+
+
+def test_dashboard_messages_never_show_this_macs_folders() -> None:
+    from pathlib import Path
+
+    from tracerepro.live.jobs import short_message
+
+    error = RuntimeError(f"git clone {Path.home()}/Documents/x.git failed")
+    assert str(Path.home()) not in short_message(error) and "~/Documents/x.git" in short_message(
+        error
+    )
