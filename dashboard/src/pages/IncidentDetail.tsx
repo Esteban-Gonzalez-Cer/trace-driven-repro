@@ -7,22 +7,55 @@ import { CommandButton } from "../components/CommandButton";
 import { DiffView } from "../components/DiffView";
 import { StatusChip } from "../components/StatusChip";
 import { Timeline } from "../components/Timeline";
-import { ago, safePrUrl } from "../format";
+import { ago, isRecord, safePrUrl, shown } from "../format";
 import type { IncidentEvent } from "../types";
 import { usePoll } from "../usePoll";
 import { useProject } from "./ProjectShell";
 
+/** What the page shows of a crash, already turned into text. */
 interface CrashSummary {
-  exception?: string;
-  message?: string;
-  frame?: { file?: string; function?: string; lineno?: number; context_line?: string; vars?: Record<string, string> };
-  request?: { method?: string; path?: string } | null;
-  release?: string | null;
+  frame: { where: string; contextLine: string; vars: [string, string][] } | null;
+  request: string | null;
 }
 
+/**
+ * The crash as the "detected" event stored it. That JSON comes from the app that crashed, so every
+ * field is checked: a wrong type becomes text (or is left out) instead of breaking the page.
+ */
 function crashOf(events: IncidentEvent[]): CrashSummary | null {
-  const detected = events.find((e) => e.step === "detected");
-  return detected ? (detected.details as CrashSummary) : null;
+  const details = events.find((e) => e.step === "detected")?.details;
+  if (!isRecord(details)) return null;
+  const frame = isRecord(details.frame) ? details.frame : null;
+  const request = isRecord(details.request) ? details.request : null;
+  return {
+    frame: frame && {
+      where: `${shown(frame.file)}:${shown(frame.lineno)} in ${shown(frame.function)}`,
+      contextLine: shown(frame.context_line).trim(),
+      vars: isRecord(frame.vars) ? Object.entries(frame.vars).map(([name, value]) => [name, shown(value)]) : [],
+    },
+    request: request && `${shown(request.method)} ${shown(request.path)}`.trim(),
+  };
+}
+
+const VERDICT_TONE: Record<string, string> = { fixed: "ok", still_failing: "bad" };
+
+/** One side of the replay (before or after the fix): its HTTP status, or else its error. */
+function replyOf(reply: unknown): { line: string; body: string } {
+  if (!isRecord(reply)) return { line: shown(reply), body: "" };
+  return { line: shown(reply.status ?? reply.error), body: shown(reply.body) };
+}
+
+/** The replay result as text; null when there is none or it is not an object at all. */
+function replayOf(result: unknown) {
+  if (!isRecord(result)) return null;
+  const verdict = shown(result.verdict);
+  return {
+    verdict: verdict.replace(/_/g, " "),
+    tone: VERDICT_TONE[verdict] ?? "muted",
+    summary: shown(result.summary),
+    before: replyOf(result.before),
+    after: replyOf(result.after),
+  };
 }
 
 export function IncidentDetail() {
@@ -37,6 +70,8 @@ export function IncidentDetail() {
   const { reload: reloadIncident } = incident;
   const { reload: reloadJob } = job;
   useEffect(() => {
+    setEvents([]);
+    setError(null);
     if (!Number.isInteger(id) || id < 1) return;
     let live = true;
     backend.events(id).then(
@@ -57,14 +92,15 @@ export function IncidentDetail() {
   if (!Number.isInteger(id) || id < 1) return <Notice kind="error">No such incident.</Notice>;
   const row = incident.data;
   if (incident.error || error) return <Notice kind="error">Could not load the incident: {incident.error ?? error}</Notice>;
-  if (!row || row.project_id !== project.id) {
+  // The row must be this incident of this project, never one still on screen from before.
+  if (!row || row.id !== id || row.project_id !== project.id) {
     return <p className="muted">{incident.loaded ? "No such incident." : "Loading…"}</p>;
   }
 
-  const crash = crashOf(events);
-  const fix = job.data;
+  const crash = crashOf(events.filter((e) => e.incident_id === id));
+  const fix = job.data?.incident_id === id ? job.data : null;
   const pr = safePrUrl(row.pr_url);
-  const replay = fix?.replay_result;
+  const replay = replayOf(fix?.replay_result);
   return (
     <div className="stack-lg">
       <p>
@@ -101,15 +137,13 @@ export function IncidentDetail() {
           <p className="mono">{row.message}</p>
           {crash?.frame && (
             <>
-              <p className="muted mono small">
-                {crash.frame.file}:{crash.frame.lineno} in {crash.frame.function}
-              </p>
-              {crash.frame.context_line && <pre className="code">{crash.frame.context_line.trim()}</pre>}
-              {crash.frame.vars && Object.keys(crash.frame.vars).length > 0 && (
+              <p className="muted mono small">{crash.frame.where}</p>
+              {crash.frame.contextLine && <pre className="code">{crash.frame.contextLine}</pre>}
+              {crash.frame.vars.length > 0 && (
                 <table className="table vars">
                   <caption className="muted">Variables</caption>
                   <tbody>
-                    {Object.entries(crash.frame.vars).map(([name, value]) => (
+                    {crash.frame.vars.map(([name, value]) => (
                       <tr key={name}>
                         <td className="mono">{name}</td>
                         <td className="mono small">{value}</td>
@@ -122,7 +156,7 @@ export function IncidentDetail() {
           )}
           {crash?.request && (
             <p className="muted small">
-              Request: <span className="mono">{crash.request.method} {crash.request.path}</span>
+              Request: <span className="mono">{crash.request}</span>
             </p>
           )}
         </div>
@@ -156,19 +190,17 @@ export function IncidentDetail() {
             <div className="card">
               <h2>Replay</h2>
               <p>
-                <span className={`chip ${replay.verdict === "fixed" ? "ok" : replay.verdict === "still_failing" ? "bad" : "muted"}`}>
-                  {replay.verdict.replace("_", " ")}
-                </span>{" "}
+                <span className={`chip ${replay.tone}`}>{replay.verdict}</span>{" "}
                 {replay.summary}
               </p>
               <div className="row">
                 <div>
                   <h3>Before the fix</h3>
-                  <p className="mono">{replay.before.status ?? replay.before.error}</p>
+                  <p className="mono">{replay.before.line}</p>
                 </div>
                 <div>
                   <h3>After the fix</h3>
-                  <p className="mono">{replay.after.status ?? replay.after.error}</p>
+                  <p className="mono">{replay.after.line}</p>
                 </div>
               </div>
               {replay.after.body && <pre className="code small">{replay.after.body}</pre>}

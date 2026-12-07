@@ -82,6 +82,35 @@ const JOB_COLUMNS =
   "id,incident_id,state,tokens,diff,crash_check,explanation,replay_result,started_at,finished_at," +
   "created_at";
 
+/** The part of Supabase's auth client that signing out needs (the tests give a fake one). */
+export interface SignOutClient {
+  signOut(options?: { scope?: "global" | "local" }): Promise<{ error: { message: string } | null }>;
+}
+
+/**
+ * Sign out, and make sure this browser forgets the session even when that fails.
+ *
+ * The normal sign-out asks Supabase's server to end the session everywhere. If that request fails
+ * (offline, server error), supabase-js keeps the session stored in the browser, so a reload would
+ * still be signed in. Then a local sign-out removes the stored session without needing the server.
+ */
+export async function endSession(auth: SignOutClient): Promise<void> {
+  let failed: boolean;
+  try {
+    failed = (await auth.signOut()).error !== null;
+  } catch {
+    failed = true;
+  }
+  if (!failed) return;
+  try {
+    // supabase-js removes the stored session before it tries the server here, so an error that
+    // comes back is only about the server and the browser is signed out regardless.
+    await auth.signOut({ scope: "local" });
+  } catch {
+    // Same: the stored session is already gone by the time anything can throw.
+  }
+}
+
 function check<T>(reply: { data: T; error: { message: string } | null }): T {
   if (reply.error) throw new Error(reply.error.message);
   return reply.data;
@@ -136,8 +165,8 @@ export function supabaseBackend(config: Config): Backend {
       return message((await db.auth.updateUser({ password })).error);
     },
     async signOut() {
-      await db.removeAllChannels();
-      await db.auth.signOut();
+      await db.removeAllChannels().catch(() => undefined); // live updates; must not block signing out
+      await endSession(db.auth);
     },
 
     settings: { supabaseUrl: config.url, appSlug: config.appSlug },
