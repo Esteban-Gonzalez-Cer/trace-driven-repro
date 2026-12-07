@@ -25,8 +25,10 @@ from tracerepro.live.publisher import (
     PublishRefused,
     Replay,
     RepoTarget,
+    crash_of,
     defuse,
     fenced,
+    inline,
 )
 
 from ..agent.test_pipeline import CLEAN, FIXTURE, GOLD, REGRESSED, TOY, payload, run
@@ -337,6 +339,22 @@ def test_model_text_cannot_mention_link_or_break_out_of_its_block(tmp_path: Path
 def test_defuse_and_fence() -> None:
     assert defuse("@a #1 GH-2 x@y.z") == "@​a #​1 GH-​2 x@​y.z"
     assert fenced("a ``` b") == "````text\na ``` b\n````"
+
+
+def test_crash_text_cannot_break_out_of_its_code_span() -> None:
+    # A crafted exception type or function name must not add links, images or hidden text.
+    attack = "x`\n\n<img src=https://evil.example/p>\n[link](https://evil.example)`"
+    assert "`" not in inline(attack) and "\n" not in inline(attack)
+    data = {"exception": {"values": [{"type": attack, "stacktrace": {"frames": [
+        {"filename": "a.py", "lineno": 3, "function": attack, "in_app": True}]}}]}}  # fmt: skip
+    kind, where = crash_of(data)
+    for text in (kind, where):
+        assert "`" not in text and "\n" not in text and "\r" not in text
+
+
+def test_invisible_and_reordering_characters_are_removed() -> None:
+    assert defuse("a\u200bb\u202ec\u2066d\ufeffe") == "abcde"
+    assert defuse("@a") == "@\u200ba"  # the mention breaker itself is still added
 
 
 def test_the_token_never_appears_in_errors_or_reprs() -> None:

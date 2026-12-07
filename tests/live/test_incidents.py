@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from tracerepro.live import backend
+from tracerepro.live import backend, incidents
 from tracerepro.live.commands import CommandPoller
 from tracerepro.live.incidents import FixTask, IncidentManager
 from tracerepro.live.store import MemoryStore, Repo, Store
@@ -26,9 +26,10 @@ def steps(store: MemoryStore, incident_id: int = 1) -> list[tuple[str, str]]:
 
 
 def demo_store() -> MemoryStore:
-    """A store with one project (id 1), as after linking a repository on the dashboard."""
+    """A store with one checked project (id 1), as after linking a repository on the dashboard."""
     store = MemoryStore()
     store.add_project(Repo(77, "owner/shop", "owner", False, "main", 5))
+    store.set_project_status(1, "ready", "checked")
     return store
 
 
@@ -94,6 +95,35 @@ def test_the_daily_cap_holds_across_restarts(tmp_path):
     again, _ = manager(tmp_path, fixed, max_fixes_per_day=2, store=store)
     again.receive(crash_event("d"), 1)
     assert store.incidents[4]["status"] == "new" and len(store.jobs) == 2
+
+
+def test_new_incidents_per_project_and_day_are_capped(tmp_path, monkeypatch):
+    # Made-up crashes with ever new function names must not open incidents without end.
+    monkeypatch.setattr(incidents, "MAX_NEW_INCIDENTS_PER_DAY", 3)
+    m, store = manager(tmp_path)
+    for name in ("a", "b", "c"):
+        assert m.receive(crash_event(name), 1).endswith(": new")
+    assert m.receive(crash_event("d"), 1) == "dropped: too many new incidents today"
+    assert len(store.incidents) == 3 and m.dropped == 1
+    assert m.receive(crash_event("a"), 1) == "incident 1: seen again"  # known ones still count
+
+
+def test_only_recent_crashes_stay_in_memory(tmp_path, monkeypatch):
+    monkeypatch.setattr(incidents, "MAX_CRASHES_IN_MEMORY", 2)
+    m, _ = manager(tmp_path)
+    for name in ("a", "b", "c"):
+        m.receive(crash_event(name), 1)
+    assert list(m._crashes) == [2, 3]
+    assert m.crash_of(1) is not None  # read back from disk
+
+
+@pytest.mark.parametrize("status", ["checking", "error"])
+def test_a_project_that_is_not_ready_uses_no_fix(tmp_path, status):
+    m, store = manager(tmp_path, fixed)
+    store.set_project_status(1, status, "")
+    m.receive(crash_event(), 1)
+    assert not store.jobs and store.incidents[1]["status"] == "new"
+    assert f"the project is {status}, not ready" in store.events[-1]["message"]
 
 
 def test_no_fixer_or_no_release_means_skipped(tmp_path):

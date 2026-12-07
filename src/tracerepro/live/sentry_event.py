@@ -47,6 +47,11 @@ SUMMARY_VALUE = 300  # a variable as the dashboard shows it
 _EVENT_ID = re.compile(r"[0-9a-f]{32}")
 _SHA = re.compile(r"[0-9a-f]{7,40}")
 _TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
+# A Python function as Sentry names it: `name`, `Class.method`, `<module>`, `<lambda>`...
+# Anything else (it is sender-controlled, and it reaches the PR text and the incident key)
+# becomes "?".
+_NAME = r"(?:[A-Za-z_][A-Za-z0-9_]*|<[a-z]+>)"
+_FUNCTION = re.compile(rf"{_NAME}(?:\.{_NAME})*")
 _MODULE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 
@@ -105,6 +110,11 @@ class Crash:
         }
 
 
+def _function(value: Any) -> str:
+    return value if isinstance(value, str) and len(value) <= SHORT and _FUNCTION.fullmatch(
+        value) else "?"  # fmt: skip
+
+
 def _text(value: Any, limit: int) -> str:
     text = value if isinstance(value, str) else "" if value is None else str(value)
     return _CONTROL.sub("?", _mask(text))[:limit]
@@ -151,7 +161,7 @@ def _frame(raw: dict[str, Any]) -> dict[str, Any] | None:
     path = _app_path(raw) if raw.get("in_app") is True else None
     frame: dict[str, Any] = {
         "filename": path or _text(raw.get("filename") or raw.get("module") or "?", PATH),
-        "function": _text(raw.get("function") or "?", SHORT),
+        "function": _function(raw.get("function")),
         "lineno": line,
         "in_app": path is not None,
     }

@@ -199,7 +199,9 @@ def test_a_short_release_is_refused(tmp_path):
     store = ready_store()
     manager = IncidentManager(store, fixer, root=tmp_path, background=False)
     manager.receive(event(app_frame(), release="abcdef1"), 1)
-    assert store.incidents[1]["status"] == "not_fixed" and not fixer.calls
+    # Refused before a job is made, so it does not count toward the day's fixes.
+    assert store.incidents[1]["status"] == "new" and not fixer.calls and not store.jobs
+    assert "not a full commit" in store.events[-1]["message"]
 
 
 def test_a_stopped_step_says_why(tmp_path):
@@ -316,8 +318,9 @@ def test_a_project_that_is_not_ready_is_not_fixed(tmp_path, status):
     fixer = Fake()
     IncidentManager(store, fixer, root=tmp_path, background=False).receive(
         event(app_frame(), release=RELEASE), 1)  # fmt: skip
-    assert store.incidents[1]["status"] == "not_fixed" and fixer.calls == []
-    assert "not ready" in next(e for e in store.events if e["step"] == "build_image")["message"]
+    # Refused before a job is made: nothing is counted toward the day's fixes.
+    assert store.incidents[1]["status"] == "new" and fixer.calls == [] and not store.jobs
+    assert "not ready" in store.events[-1]["message"]
 
 
 def test_the_publisher_is_made_for_the_incidents_project(tmp_path):
