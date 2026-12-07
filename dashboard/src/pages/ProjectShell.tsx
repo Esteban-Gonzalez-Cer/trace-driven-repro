@@ -27,7 +27,8 @@ export function ProjectShell() {
   useEffect(() => backend.watchProjects(() => void reload()), [backend, reload]);
 
   if (project.error) return <Notice kind="error">Could not load the project: {project.error}</Notice>;
-  const row = project.data;
+  // Only this project's row: never the one still on screen from the previous address.
+  const row = project.data?.id === id ? project.data : null;
   if (!row) {
     return project.loaded || !valid ? (
       <div className="stack">

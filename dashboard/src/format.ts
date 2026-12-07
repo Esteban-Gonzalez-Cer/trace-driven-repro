@@ -106,3 +106,23 @@ export function setupSnippet(dsn: string): string {
     ")",
   ].join("\n");
 }
+
+/** A plain object (not null, not an array): what a JSON object from a crashed app should be. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Any stored value as text that is safe to put on the page. Crash reports come from the apps that
+ * crashed, so a field meant to be a string can be a number, an object or missing; React would refuse
+ * to draw an object, and `.trim()` on a number would throw.
+ */
+export function shown(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value === undefined || value === null) return "";
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}

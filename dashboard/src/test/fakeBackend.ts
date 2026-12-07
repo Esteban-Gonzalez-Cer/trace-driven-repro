@@ -1,5 +1,5 @@
 /** A Backend in memory: the pages under test talk to this, never to Supabase. */
-import type { Backend } from "../backend";
+import { endSession, type Backend, type SignOutClient } from "../backend";
 import type {
   AuthEvent,
   CommandName,
@@ -31,6 +31,8 @@ export interface FakeState {
   /** What the backend answers `sync_repos` with, and the repos it then lists. */
   syncedRepos: Repo[] | null;
   failWrites: string | null;
+  /** The server cannot be reached to sign out: only a local sign-out works. */
+  failSignOut: boolean;
 }
 
 export interface FakeBackend extends Backend {
@@ -100,6 +102,7 @@ export function fakeBackend(over: Partial<FakeState> = {}): FakeBackend {
     answerCommands: true,
     syncedRepos: null,
     failWrites: null,
+    failSignOut: false,
     ...over,
   };
   const refuse = () => {
@@ -108,6 +111,16 @@ export function fakeBackend(over: Partial<FakeState> = {}): FakeBackend {
   const listeners = new Set<Listener>();
   const watchers = new Map<number, Set<(event: IncidentEvent) => void>>();
   const calls: string[] = [];
+  /** Like supabase-js: a global sign-out that fails keeps the session; a local one always clears it. */
+  const auth: SignOutClient = {
+    async signOut(options) {
+      const scope = options?.scope ?? "global";
+      calls.push(`auth.signOut:${scope}`);
+      if (scope === "global" && state.failSignOut) return { error: { message: "Failed to fetch" } };
+      backend.emitAuth("SIGNED_OUT", null);
+      return { error: null };
+    },
+  };
 
   const backend: FakeBackend = {
     state,
@@ -155,7 +168,8 @@ export function fakeBackend(over: Partial<FakeState> = {}): FakeBackend {
     },
     async signOut() {
       calls.push("signOut");
-      backend.emitAuth("SIGNED_OUT", null);
+      // The real sign-out steps, against a fake of Supabase's auth client.
+      await endSession(auth);
     },
 
     settings: { supabaseUrl: "https://abcdefghijklmnop.supabase.co", appSlug: "trace-driven-repro" },
