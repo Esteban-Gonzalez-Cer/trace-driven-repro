@@ -184,8 +184,9 @@ address. Afterwards stop the container (Ctrl-C) and quit Docker Desktop.
 - needs the project's key (in the DSN), compared in constant time; an unknown project and a wrong
   key get the same answer, so nobody can find out which projects exist;
 - refuses more than 1 MB, both as sent and once unzipped (so a tiny "zip bomb" cannot grow);
-- keeps only crash events (at most 50 items per report), and at most 60 a minute and 500 waiting
-  per project; past that it answers "429, try again in 60 seconds", which the SDK respects;
+- keeps only crash events (at most 50 items per report), and at most 60 a minute and 100 waiting
+  per project (50 MB waiting in total); past that it answers "429, try again in 60 seconds",
+  which the SDK respects; reports still waiting after 2 days are deleted;
 - stores the report as sent. The strict conversion (keep variables only from your app's own code,
   size limits) happens on your Mac, with the same tested code as before.
 

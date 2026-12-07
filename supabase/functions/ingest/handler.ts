@@ -10,7 +10,8 @@
  *    small "zip bomb" cannot grow past it.
  * 5. Only `event` items are read (at most 50 items); sessions, reports and the rest are skipped.
  * 6. Each event is stored through the database's `accept_raw_event`, which enforces 60 events a
- *    minute and 500 waiting per project (429 with Retry-After, which the SDK honors).
+ *    minute and 100 waiting per project, and 50 MB waiting in total (429 with Retry-After,
+ *    which the SDK honors).
  *
  * The event is stored as sent. Turning it into the model's payload (variables only from the
  * app's own frames, strict limits) happens on the owner's Mac, with the tested Python code
