@@ -123,6 +123,7 @@ class Store(Protocol):
     def create_fix_job(self, incident_id: int) -> int: ...
     def update_fix_job(self, job_id: int, fields: dict[str, Any]) -> None: ...
     def fix_jobs_since(self, since: str) -> int: ...
+    def unfinished_fix_jobs(self) -> list[tuple[int, int]]: ...
     def incidents_since(self, project_id: int, since: str) -> int: ...
     def add_uptime_check(
         self, project_id: int, ok: bool, status_code: int | None, latency_ms: int | None,
@@ -279,6 +280,11 @@ class MemoryStore:
     def fix_jobs_since(self, since: str) -> int:
         with self._lock:
             return sum(1 for j in self.jobs.values() if j["created_at"] >= since)
+
+    def unfinished_fix_jobs(self) -> list[tuple[int, int]]:
+        with self._lock:
+            return [(j["id"], j["incident_id"]) for j in sorted(self.jobs.values(),
+                    key=lambda j: j["id"]) if j["state"] in ("queued", "running")]  # fmt: skip
 
     def incidents_since(self, project_id: int, since: str) -> int:
         with self._lock:
@@ -493,6 +499,14 @@ class SupabaseStore:
         rows = self._call("GET", "fix_jobs", params={
             "select": "id", "created_at": f"gte.{since}", "limit": "1000"})  # fmt: skip
         return len(rows) if isinstance(rows, list) else 0
+
+    def unfinished_fix_jobs(self) -> list[tuple[int, int]]:
+        rows = self._call("GET", "fix_jobs", params={
+            "select": "id,incident_id", "state": "in.(queued,running)", "order": "id.asc",
+            "limit": "1000"})  # fmt: skip
+        if not isinstance(rows, list):
+            return []
+        return [(int(r["id"]), int(r["incident_id"])) for r in rows]
 
     def incidents_since(self, project_id: int, since: str) -> int:
         rows = self._call("GET", "incidents", params={

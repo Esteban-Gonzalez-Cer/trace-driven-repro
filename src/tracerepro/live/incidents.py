@@ -13,7 +13,9 @@
   Only the last `MAX_CRASHES_IN_MEMORY` crashes are kept in memory; older ones are read back
   from disk.
 - A failed fix is never retried by itself; a person can ask again from the dashboard
-  (`retry_fix`), within the same cap.
+  (`retry_fix`), within the same cap. An incident left "fixing" with no fix running here (the
+  backend stopped mid-fix) can be retried too, and `recover()` at start-up marks such fixes
+  failed. The worker survives any error, a Supabase outage included.
 
 The model's payload and the replay request are saved on this Mac only (`runs/live/incidents/`),
 never in Supabase. The dashboard gets a short summary of the crash in the "detected" step.
@@ -163,7 +165,9 @@ class IncidentManager:
             if incident_id == self._running or any(t.incident_id == incident_id
                                                    for t in self._queue):  # fmt: skip
                 return "a fix for this incident is already queued or running"
-            allowed = ("new",) if who is None else ("new", "not_fixed")
+            # "fixing" here means no fix is running on this machine (checked just above): the
+            # backend stopped mid-fix, so a person may start it again.
+            allowed = ("new",) if who is None else ("new", "not_fixed", "fixing")
             if incident.status not in allowed:
                 return f"the incident is {incident.status}: nothing to fix"
             crash = self.crash_of(incident_id)
@@ -211,7 +215,25 @@ class IncidentManager:
         while True:
             self._wake.wait()
             self._wake.clear()
-            self.drain()
+            try:
+                self.drain()
+            except Exception as exc:  # never let the worker die: later fixes must still run
+                log.error("fix worker: %s", short_message(exc))
+
+    def recover(self) -> int:
+        """At start-up: fixes left queued or running by an earlier backend are marked failed,
+        and their incidents `not_fixed`, so a person can retry them. Returns how many."""
+        count = 0
+        for job_id, incident_id in self.store.unfinished_fix_jobs():
+            message = "the backend restarted before this fix finished; press Retry fix"
+            try:
+                self.store.update_fix_job(job_id, {"state": "failed", "finished_at": now_iso()})
+                self.store.update_incident(incident_id, {"status": "not_fixed"})
+                self.store.add_event(incident_id, "fix", "failed", message, {"job": job_id})
+                count += 1
+            except Exception as exc:
+                log.error("could not close fix job %d: %s", job_id, short_message(exc))
+        return count
 
     def drain(self) -> None:
         """Run the queued fixes, one at a time."""
@@ -229,10 +251,14 @@ class IncidentManager:
 
     def _run(self, task: FixTask) -> None:
         store = self.store
-        store.update_fix_job(task.job_id, {"state": "running", "started_at": now_iso()})
-        store.update_incident(task.incident_id, {"status": "fixing"})
-        store.add_event(task.incident_id, "fix", "started", "the AI fix started",
-                        {"job": task.job_id})  # fmt: skip
+        try:
+            store.update_fix_job(task.job_id, {"state": "running", "started_at": now_iso()})
+            store.update_incident(task.incident_id, {"status": "fixing"})
+            store.add_event(task.incident_id, "fix", "started", "the AI fix started",
+                            {"job": task.job_id})  # fmt: skip
+        except Exception as exc:  # the store is down: do not start a fix nobody can follow
+            self._finish(task, "not_fixed", "failed", short_message(exc))
+            return
         assert self.fixer is not None
         try:
             task.folder.mkdir(parents=True, exist_ok=True)
@@ -243,8 +269,17 @@ class IncidentManager:
             state = "succeeded" if status != "not_fixed" else "failed"
         except BaseException as exc:  # a fix may fail in any way; the backend keeps running
             status, state, message = "not_fixed", "failed", short_message(exc)
-        store.update_fix_job(task.job_id, {
-            "state": "succeeded" if state == "succeeded" else "failed",
-            "finished_at": now_iso()})  # fmt: skip
-        store.update_incident(task.incident_id, {"status": status})
-        store.add_event(task.incident_id, "fix", state, message, {"job": task.job_id})
+        self._finish(task, status, state, message)
+
+    def _finish(self, task: FixTask, status: str, state: str, message: str) -> None:
+        """Record how a fix ended. If the store fails, the incident may stay "fixing" there;
+        a person can still retry it, and `recover()` closes it at the next start."""
+        try:
+            self.store.update_fix_job(task.job_id, {
+                "state": "succeeded" if state == "succeeded" else "failed",
+                "finished_at": now_iso()})  # fmt: skip
+            self.store.update_incident(task.incident_id, {"status": status})
+            self.store.add_event(task.incident_id, "fix", state, message, {"job": task.job_id})
+        except Exception as exc:
+            log.error("could not record the end of fix job %d: %s", task.job_id,
+                      short_message(exc))  # fmt: skip
