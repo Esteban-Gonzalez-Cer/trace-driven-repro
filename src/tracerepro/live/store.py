@@ -125,6 +125,7 @@ class Store(Protocol):
     def fix_jobs_since(self, since: str) -> int: ...
     def unfinished_fix_jobs(self) -> list[tuple[int, int]]: ...
     def incidents_since(self, project_id: int, since: str) -> int: ...
+    def prune_old_rows(self) -> dict[str, int]: ...
     def add_uptime_check(
         self, project_id: int, ok: bool, status_code: int | None, latency_ms: int | None,
         error: str | None,
@@ -290,6 +291,9 @@ class MemoryStore:
         with self._lock:
             return sum(1 for r in self.incidents.values()
                        if r["project_id"] == project_id and r["first_seen"] >= since)  # fmt: skip
+
+    def prune_old_rows(self) -> dict[str, int]:
+        return {}  # rows in memory end with the process
 
     def add_uptime_check(
         self, project_id: int, ok: bool, status_code: int | None, latency_ms: int | None,
@@ -513,6 +517,13 @@ class SupabaseStore:
             "select": "id", "project_id": f"eq.{int(project_id)}", "first_seen": f"gte.{since}",
             "limit": "1000"})  # fmt: skip
         return len(rows) if isinstance(rows, list) else 0
+
+    def prune_old_rows(self) -> dict[str, int]:
+        """Delete old health checks, counters, commands and stale reports (`prune_old_rows`)."""
+        counts = self._call("POST", "rpc/prune_old_rows", body={})
+        if not isinstance(counts, dict):
+            raise StoreError("unexpected reply")
+        return {str(k): int(v) for k, v in counts.items() if isinstance(v, int)}
 
     def add_uptime_check(
         self, project_id: int, ok: bool, status_code: int | None, latency_ms: int | None,

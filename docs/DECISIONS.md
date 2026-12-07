@@ -789,6 +789,25 @@ this one covers what a crash report (sender-controlled, or sent with a leaked DS
   so the builder never fetches without it; dashboard messages show the home folder as `~`.
 - **The traffic simulator** keeps going after an odd reply.
 
+## 2026-12-06: Pre-presentation audit, part D: the database cannot fill up
+
+Migration `20261207000000_limits.sql` (the owner runs `npx supabase db push`):
+
+- **Tighter receiver limits.** At most 100 reports waiting per project (was 500), and at most
+  50 MB waiting in total across all projects, measured as stored (`pg_column_size`). Past either,
+  the receiver answers 429 and the SDK waits. Before, someone holding a few projects' DSNs could
+  fill the free plan's 500 MB with 1 MB reports while the Mac was off.
+- **Hourly cleanup.** `prune_old_rows()` deletes health checks older than 7 days, per-minute
+  counters older than 1 day, handled commands older than 30 days, and crash reports still
+  waiting after 2 days (they may hold an app's request data). Incidents, timelines and fix jobs
+  stay: they are the record. It runs as the caller (`security invoker`), is callable by the
+  service role only, and the backend calls it every hour (`live/cleanup.py`; errors are logged
+  and the next hour tries again).
+- **Not done here: functions private by default.** Postgres lets everyone run a new function
+  unless it is revoked; that default is global (a per-schema rule cannot remove it) and would
+  also reach extensions enabled later, so it is left as a follow-up. Every function so far
+  revokes it explicitly, and the tests check each one.
+
 ## Open (spec §16)
 
 - Real deadline (the plan assumes 12 weeks from 2026-11-01).

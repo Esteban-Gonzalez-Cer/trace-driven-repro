@@ -10,7 +10,7 @@ DSN on the dashboard), and this backend pulls them. It accepts no connection fro
 With the GitHub App set up (`GITHUB_APP_ID`, `GITHUB_APP_KEY_FILE`, `GITHUB_OWNER` in `.env`;
 docs/demo/PROJECTS.md) it also lists the owner's repositories on request (`sync_repos`), checks
 new and edited projects, and fixes and publishes per project. Every ready project's deployed
-server is health-checked.
+server is health-checked, and every hour old rows are cleaned up (live/cleanup.py).
 For the demo app on this Mac (`make demo-backend PROJECT=N`), `--project-id N --health-url ...`
 checks its /health and runs the dashboard's traffic simulator against it (live/traffic.py);
 `--local-ingest` also takes its crash reports on 127.0.0.1 (DSN
@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from tracerepro.experiment import load_config
+from tracerepro.live.cleanup import Cleanup
 from tracerepro.live.commands import CommandPoller
 from tracerepro.live.env_file import ENV_FILE, read_env_file, require
 from tracerepro.live.github_app import (
@@ -132,6 +133,7 @@ def main(argv: list[str] | None = None) -> None:
         RawEventPoller(store, manager),
         CommandPoller(store, handlers(manager, store, app, traffic)),
         PublicUptime(store, skip=local),
+        Cleanup(store),
     ]
     if app is not None:
         workers.append(ProjectChecker(store, app))

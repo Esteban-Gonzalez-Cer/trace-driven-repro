@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tracerepro.live.cleanup import Cleanup
 from tracerepro.live.store import (
     MemoryStore,
     Repo,
@@ -276,3 +277,19 @@ def test_memory_store_keeps_incidents_apart_per_project():
     assert store.find_incident(a, "f") != store.find_incident(b, "f")
     with pytest.raises(StoreError, match="no such project"):
         store.create_incident({"project_id": 99, "fingerprint": "f"})
+
+
+def test_cleanup_calls_the_database_function():
+    fake = FakeRest({"uptime_checks": 3, "ingest_minutes": 0, "commands": 1, "raw_events": 0})
+    assert supabase(fake).prune_old_rows()["uptime_checks"] == 3
+    [request] = fake.requests
+    assert (request.method, request.url.path) == ("POST", "/rest/v1/rpc/prune_old_rows")
+
+
+def test_the_hourly_cleanup_survives_a_store_failure():
+    class Down(MemoryStore):
+        def prune_old_rows(self) -> dict[str, int]:
+            raise StoreError("down")
+
+    assert Cleanup(Down()).run_once() is None
+    assert Cleanup(MemoryStore()).run_once() == {}
