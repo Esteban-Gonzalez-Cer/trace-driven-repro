@@ -1,6 +1,6 @@
 import type { EventState, IncidentStatus, Project, ProjectStatus } from "./types";
 
-export const DAILY_FIX_CAP = 5; // the backend's max_fixes_per_day (src/tracerepro/live/incidents.py)
+export const DAILY_FIX_CAP = 10; // the backend's max_fixes_per_day (src/tracerepro/live/incidents.py)
 
 export const STATUS_LABEL: Record<IncidentStatus, string> = {
   new: "New",

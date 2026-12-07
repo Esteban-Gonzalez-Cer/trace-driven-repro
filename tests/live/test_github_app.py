@@ -248,6 +248,11 @@ def test_a_repo_token_is_limited_to_that_repo_and_its_rights():
         {"repository_selection": "all"},
         {"repositories": [{"id": 77}, {"id": 78}]},
         {"token": "not-a-token"},
+        {"token": "ghs_" + "a" * 30 + " b"},
+        {"token": "ghs_" + "a" * 30 + "\r\nX-Evil: 1"},
+        {"token": "ghs_" + "a" * 30 + ":"},
+        {"token": "ghs_" + "a" * 2001},
+        {"token": "ghp_" + "a" * 36},
         {"expires_at": None},
     ],
 )
@@ -256,6 +261,14 @@ def test_a_token_wider_than_asked_or_malformed_is_not_used(grant):
     fake.grant = grant
     with pytest.raises(GitHubError):
         make_app(fake).token(INSTALL, 77)
+
+
+def test_the_long_token_format_is_accepted():
+    # GitHub's current installation tokens: about 390 characters, with dots and dashes.
+    new = "ghs_" + "Ab3_-." * 64 + "xyz"
+    fake = FakeGitHub()
+    fake.grant = {"token": new}
+    assert make_app(fake).token(INSTALL, 77) == new
 
 
 def test_tokens_are_reused_then_renewed_before_they_expire():

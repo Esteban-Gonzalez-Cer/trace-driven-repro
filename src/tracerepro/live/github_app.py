@@ -70,7 +70,10 @@ _APP_ID = re.compile(r"[0-9]{1,12}")
 _OWNER = re.compile(r"[A-Za-z0-9-]{1,39}")
 _REPO = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
 _SHA = re.compile(r"[0-9a-f]{40}")
-_TOKEN = re.compile(r"ghs_[A-Za-z0-9_]{16,250}")
+# GitHub's installation tokens: `ghs_` then, since late 2026, up to several hundred characters
+# that may include `.` and `-`. Nothing that could break out of an HTTP header (no spaces, line
+# breaks, `:` or quotes).
+_TOKEN = re.compile(r"ghs_[A-Za-z0-9_.-]{16,2000}")
 
 
 class AppKeyError(RuntimeError):

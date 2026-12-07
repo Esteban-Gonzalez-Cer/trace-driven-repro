@@ -42,7 +42,7 @@ github.com/apps/<slug>                                 api.github.com -+ clone, 
 make demo-backend FIX=1 PUBLISH=1
 ```
 
-`FIX=1` uses Docker and the Claude plan (at most 5 fixes a day, one at a time); `PUBLISH=1`
+`FIX=1` uses Docker and the Claude plan (at most 10 fixes a day, one at a time); `PUBLISH=1`
 opens draft PRs with the GitHub App. Add `PROJECT=<N>` to watch the bookstore copy on this Mac
 and run its traffic. When you are done, stop it with Ctrl-C and quit Docker Desktop.
 
