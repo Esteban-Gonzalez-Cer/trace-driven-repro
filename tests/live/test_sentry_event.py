@@ -203,3 +203,22 @@ def test_the_summary_is_short():
     assert summary["frame"]["vars"]["v"] == "y" * 300
     assert summary["request"] == {"method": "POST", "path": "/carts/1/discount"}
     assert summary["exception"] == "KeyError" and summary["release"] == SHA
+
+
+@pytest.mark.parametrize(
+    ("name", "kept"),
+    [
+        ("discount_for", "discount_for"),
+        ("Cart.summary", "Cart.summary"),
+        ("<module>", "<module>"),
+        ("<lambda>", "<lambda>"),
+        ("x`\n\n<img src=https://evil.example/p>\n[link](https://evil.example)", "?"),
+        ("a b", "?"),
+        ("f" * 1000, "?"),
+        (None, "?"),
+    ],
+)
+def test_function_names_must_look_like_python(name, kept):
+    # The name is sender-controlled; it reaches the incident key and the draft PR's text.
+    crash = convert(event(app_frame(function=name)))
+    assert crash.function == kept

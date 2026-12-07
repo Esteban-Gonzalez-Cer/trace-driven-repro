@@ -232,6 +232,41 @@ def test_raw_events_are_read_in_order_and_deleted_one_by_one():
     assert fake.requests[-1].method == "DELETE" and fake.requests[-1].url.params["id"] == "eq.5"
 
 
+def test_a_report_too_deep_to_read_does_not_block_the_queue():
+    # Python's JSON reader gives up on deep nesting (RecursionError). The batch is then read
+    # one report at a time: the unreadable one is handed on as {} (rejected, then deleted)
+    # and the others still come through.
+    deep = "[" * 5000 + "]" * 5000
+    good = '{"exception": {"values": []}}'
+
+    def rest(request: httpx.Request) -> httpx.Response:
+        select = request.url.params["select"]
+        if select == "id,project_id,event":
+            body = (
+                f'[{{"id": 1, "project_id": 3, "event": {deep}}}, '
+                f'{{"id": 2, "project_id": 3, "event": {good}}}]'
+            )
+        elif select == "id,project_id":
+            body = '[{"id": 1, "project_id": 3}, {"id": 2, "project_id": 3}]'
+        elif request.url.params["id"] == "eq.1":
+            body = f'[{{"event": {deep}}}]'
+        else:
+            body = f'[{{"event": {good}}}]'
+        return httpx.Response(200, text=body, headers={"content-type": "application/json"})
+
+    store = SupabaseStore(URL, SECRET, transport=httpx.MockTransport(rest))
+    first, second = store.pending_raw_events()
+    assert (first.id, first.event) == (1, {})
+    assert (second.id, second.event) == (2, {"exception": {"values": []}})
+
+
+def test_incidents_since_counts_one_project():
+    fake = FakeRest([{"id": 1}, {"id": 2}])
+    assert supabase(fake).incidents_since(4, "2026-12-06T00:00:00+00:00") == 2
+    params = fake.requests[-1].url.params
+    assert params["project_id"] == "eq.4" and params["first_seen"].startswith("gte.")
+
+
 def test_memory_store_keeps_incidents_apart_per_project():
     store = MemoryStore()
     a = store.add_project(Repo(1, "owner/a", "owner", False, "main", 5))

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import logging
 import re
 import threading
 from dataclasses import dataclass
@@ -27,6 +28,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from tracerepro.live.env_file import ENV_FILE, read_env_file, require
+
+log = logging.getLogger(__name__)
 
 URL_KEY = "SUPABASE_URL"
 SECRET_KEY = "SUPABASE_SECRET_KEY"
@@ -120,6 +123,7 @@ class Store(Protocol):
     def create_fix_job(self, incident_id: int) -> int: ...
     def update_fix_job(self, job_id: int, fields: dict[str, Any]) -> None: ...
     def fix_jobs_since(self, since: str) -> int: ...
+    def incidents_since(self, project_id: int, since: str) -> int: ...
     def add_uptime_check(
         self, project_id: int, ok: bool, status_code: int | None, latency_ms: int | None,
         error: str | None,
@@ -275,6 +279,11 @@ class MemoryStore:
     def fix_jobs_since(self, since: str) -> int:
         with self._lock:
             return sum(1 for j in self.jobs.values() if j["created_at"] >= since)
+
+    def incidents_since(self, project_id: int, since: str) -> int:
+        with self._lock:
+            return sum(1 for r in self.incidents.values()
+                       if r["project_id"] == project_id and r["first_seen"] >= since)  # fmt: skip
 
     def add_uptime_check(
         self, project_id: int, ok: bool, status_code: int | None, latency_ms: int | None,
@@ -485,6 +494,12 @@ class SupabaseStore:
             "select": "id", "created_at": f"gte.{since}", "limit": "1000"})  # fmt: skip
         return len(rows) if isinstance(rows, list) else 0
 
+    def incidents_since(self, project_id: int, since: str) -> int:
+        rows = self._call("GET", "incidents", params={
+            "select": "id", "project_id": f"eq.{int(project_id)}", "first_seen": f"gte.{since}",
+            "limit": "1000"})  # fmt: skip
+        return len(rows) if isinstance(rows, list) else 0
+
     def add_uptime_check(
         self, project_id: int, ok: bool, status_code: int | None, latency_ms: int | None,
         error: str | None,
@@ -544,17 +559,34 @@ class SupabaseStore:
         self._call("DELETE", "github_repos", params=params, prefer="return=minimal")
 
     def pending_raw_events(self, limit: int = 20) -> list[RawEvent]:
-        rows = self._call("GET", "raw_events", params={
-            "select": "id,project_id,event", "order": "id.asc",
-            "limit": str(int(limit))})  # fmt: skip
+        """The oldest waiting reports. A non-object or unreadable report (for example nested
+        too deeply for Python's JSON reader) is handed on as {}, so the manager rejects it and
+        it is deleted: one bad report never blocks the queue."""
+        params = {"order": "id.asc", "limit": str(int(limit))}
+        try:
+            rows = self._call("GET", "raw_events", params={"select": "id,project_id,event",
+                                                           **params})  # fmt: skip
+        except (RecursionError, ValueError):
+            ids = self._call("GET", "raw_events", params={"select": "id,project_id", **params})
+            return [self._raw_event_alone(r) for r in ids] if isinstance(ids, list) else []
         if not isinstance(rows, list):
             return []
-        # A non-object event is handed on as {} so the manager rejects it and it is deleted.
         return [
             RawEvent(int(r["id"]), int(r["project_id"]),
                      r["event"] if isinstance(r.get("event"), dict) else {})
             for r in rows
         ]  # fmt: skip
+
+    def _raw_event_alone(self, row: dict[str, Any]) -> RawEvent:
+        event: Any = None
+        try:
+            found = self._one(self._call("GET", "raw_events", params={
+                "select": "event", "id": f"eq.{int(row['id'])}"}))  # fmt: skip
+            event = found.get("event") if found else None
+        except (RecursionError, ValueError):
+            log.warning("crash report %s cannot be read; it is dropped", row.get("id"))
+        return RawEvent(int(row["id"]), int(row["project_id"]),
+                        event if isinstance(event, dict) else {})  # fmt: skip
 
     def delete_raw_event(self, event_id: int) -> None:
         self._call("DELETE", "raw_events", params={"id": f"eq.{int(event_id)}"},

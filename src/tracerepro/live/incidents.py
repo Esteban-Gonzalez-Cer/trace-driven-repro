@@ -6,6 +6,12 @@
 - Fixes run one at a time, in arrival order, on a single worker thread.
 - At most `max_fixes_per_day` fixes are queued per UTC day, counted in the store, so a restart
   does not reset the cap. Past the cap, the incident stays `new` with a "skipped" timeline step.
+  A fix that cannot run (no full release commit, the project not ready) is refused before it is
+  counted, so made-up reports cannot use up the day's fixes.
+- At most `MAX_NEW_INCIDENTS_PER_DAY` new incidents per project and UTC day; past that a report
+  with a new fingerprint is dropped (and logged), so a flood of made-up crashes stays bounded.
+  Only the last `MAX_CRASHES_IN_MEMORY` crashes are kept in memory; older ones are read back
+  from disk.
 - A failed fix is never retried by itself; a person can ask again from the dashboard
   (`retry_fix`), within the same cap.
 
@@ -18,7 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -33,6 +39,8 @@ log = logging.getLogger(__name__)
 
 INCIDENT_DIR = LIVE_DIR / "incidents"
 MAX_FIXES_PER_DAY = 10
+MAX_NEW_INCIDENTS_PER_DAY = 50
+MAX_CRASHES_IN_MEMORY = 100
 FINAL = {"fixed_preview", "pr_opened", "not_fixed"}
 
 
@@ -70,7 +78,8 @@ class IncidentManager:
         self.root = root
         self.rejected = 0
         self._background = background
-        self._crashes: dict[int, Crash] = {}
+        self.dropped = 0
+        self._crashes: OrderedDict[int, Crash] = OrderedDict()
         self._queue: deque[FixTask] = deque()
         self._running: int | None = None
         self._lock = threading.RLock()
@@ -94,6 +103,11 @@ class IncidentManager:
                     known.id, {"event_count": known.event_count + 1, "last_seen": now_iso()}
                 )
                 return f"incident {known.id}: seen again"
+            if self.store.incidents_since(project_id, start_of_day()) >= MAX_NEW_INCIDENTS_PER_DAY:
+                self.dropped += 1
+                log.warning("project %d: over %d new incidents today; report dropped",
+                            project_id, MAX_NEW_INCIDENTS_PER_DAY)  # fmt: skip
+                return "dropped: too many new incidents today"
             incident = self.store.create_incident({
                 "project_id": project_id,
                 "fingerprint": crash.fingerprint,
@@ -104,6 +118,8 @@ class IncidentManager:
                 "release_sha": crash.release_sha,
             })  # fmt: skip
             self._crashes[incident.id] = crash
+            while len(self._crashes) > MAX_CRASHES_IN_MEMORY:
+                self._crashes.popitem(last=False)
         self._save(incident.id, crash)
         self.store.add_event(
             incident.id, "detected", "info",
@@ -158,6 +174,10 @@ class IncidentManager:
                 reason = "the crash report is not stored on this machine"
             elif crash.release_sha is None:
                 reason = "the crash has no release commit, so there is no code to fix"
+            elif len(crash.release_sha) != 40:
+                reason = "the crash's release is not a full commit id, so its code cannot be found"
+            elif (status := self._project_status(incident.project_id)) != "ready":
+                reason = f"the project is {status}, not ready: fix its settings first"
             elif self.store.fix_jobs_since(start_of_day()) >= self.max_fixes_per_day:
                 reason = f"the daily cap of {self.max_fixes_per_day} fixes is reached"
             if reason is not None or crash is None:
@@ -176,6 +196,10 @@ class IncidentManager:
         else:
             self.drain()
         return f"queued as job {job_id}"
+
+    def _project_status(self, project_id: int) -> str:
+        project = self.store.get_project(project_id)
+        return "deleted" if project is None else project.status
 
     def _ensure_worker(self) -> None:
         with self._lock:

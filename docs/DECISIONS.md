@@ -757,6 +757,23 @@ The first real run used three of the five daily attempts on failures that never 
 a UTC day (`MAX_FIXES_PER_DAY`, shown on the dashboard); `--max-fixes-per-day` still overrides
 it. Still one fix at a time.
 
+## 2026-12-06: Pre-presentation audit, part A: what crash reports can do
+
+A read-only audit (backend, database and receiver, dashboard, live headers) found no data leak,
+no command injection and no repo code running on the Mac. The fixes come in four PRs by focus;
+this one covers what a crash report (sender-controlled, or sent with a leaked DSN) can cause.
+
+- **One unreadable report cannot block the queue.** A report nested too deeply for Python's
+  JSON reader made the whole batch fail on every poll. The batch is now read report by report
+  when that happens; the bad one is dropped.
+- **Draft PR text stays inert.** Function names must look like Python names (else `?`), the
+  crash line in the PR cannot leave its code span (no backticks or line breaks), and invisible
+  or text-reordering characters are removed.
+- **Bounded incidents.** At most 50 new incidents per project and UTC day; only the last 100
+  crashes stay in memory (older ones are read from disk).
+- **Fixes that cannot run are refused before they count.** A release that is not a full commit,
+  or a project that is not ready, no longer uses one of the day's fixes.
+
 ## Open (spec §16)
 
 - Real deadline (the plan assumes 12 weeks from 2026-11-01).

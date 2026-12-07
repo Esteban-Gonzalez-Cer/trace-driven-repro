@@ -63,6 +63,8 @@ _JOB = re.compile(r"[0-9a-f]{12}")
 _OWNER = re.compile(r"[A-Za-z0-9-]{1,39}")
 _ZWSP = "​"  # zero-width space: breaks a mention or a reference without hiding the text
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# Invisible or direction-changing characters: they could hide or reorder text a reviewer reads.
+_INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]")
 
 Opener = Callable[..., Any]
 Token = str | Callable[[], str]
@@ -170,10 +172,15 @@ class GitHub:
 def defuse(text: str) -> str:
     """Model or payload text, made inert for GitHub: no control characters, no mentions, no
     issue or commit references (`#12`, `owner/repo#12`, `GH-12`)."""
-    text = _CONTROL.sub("", text)
+    text = _INVISIBLE.sub("", _CONTROL.sub("", text))
     text = re.sub(r"@(?=[A-Za-z0-9_-])", "@" + _ZWSP, text)
     text = re.sub(r"#(?=\d)", "#" + _ZWSP, text)
     return re.sub(r"(?i)\bgh-(?=\d)", "GH-" + _ZWSP, text)
+
+
+def inline(text: str) -> str:
+    """Text for one inline code span: no backtick or line break can end it early."""
+    return re.sub(r"[`\r\n]+", " ", text).strip()[:300] or "?"
 
 
 def fenced(text: str) -> str:
@@ -199,7 +206,7 @@ def crash_of(payload: Mapping[str, Any]) -> tuple[str, str]:
     frames = [f for f in value["stacktrace"]["frames"] if f.get("in_app")]
     top = frames[-1] if frames else value["stacktrace"]["frames"][-1]
     where = f"{top['filename']}:{top['lineno']} in {top['function']}"
-    return defuse(value["type"]), defuse(where)
+    return inline(defuse(value["type"])), inline(defuse(where))
 
 
 def publishable(result: AgentResult) -> str | None:
