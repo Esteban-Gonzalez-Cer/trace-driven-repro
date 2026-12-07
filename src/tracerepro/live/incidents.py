@@ -32,7 +32,7 @@ from tracerepro.live.store import Store, now_iso
 log = logging.getLogger(__name__)
 
 INCIDENT_DIR = LIVE_DIR / "incidents"
-MAX_FIXES_PER_DAY = 5
+MAX_FIXES_PER_DAY = 10
 FINAL = {"fixed_preview", "pr_opened", "not_fixed"}
 
 

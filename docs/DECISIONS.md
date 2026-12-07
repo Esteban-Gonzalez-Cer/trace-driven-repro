@@ -750,6 +750,13 @@ to the Mac, which still accepts no connection from the internet.
   the receiver deployed (docs/demo/PROJECTS.md); until then everything is tested with fakes and
   a local Supabase.
 
+## 2026-12-06: Ten fix attempts a day
+
+The first real run used three of the five daily attempts on failures that never reached the AI
+(Docker Desktop off, then the Claude command line signed out). The owner raised the limit to 10
+a UTC day (`MAX_FIXES_PER_DAY`, shown on the dashboard); `--max-fixes-per-day` still overrides
+it. Still one fix at a time.
+
 ## Open (spec §16)
 
 - Real deadline (the plan assumes 12 weeks from 2026-11-01).

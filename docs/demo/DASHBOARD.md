@@ -12,7 +12,7 @@ traffic" add a row to the `commands` table; the backend picks it up within a few
 
 - **Projects** (the home page): one card per project with its status (Checking, Ready or Needs
   attention), its last health check and its open incidents, AI fixes used today against the
-  daily cap of 5, and **New project** ([PROJECTS.md](PROJECTS.md)).
+  daily cap of 10, and **New project** ([PROJECTS.md](PROJECTS.md)).
 - **A project's Overview:** an uptime bar (one bar per health check, about the last 15 minutes),
   response times, open incidents, and, for the bookstore demo only, the traffic simulator's start
   and stop buttons.

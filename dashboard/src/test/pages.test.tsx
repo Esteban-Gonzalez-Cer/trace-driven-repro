@@ -62,7 +62,7 @@ describe("project overview", () => {
     const openCard = screen.getByRole("heading", { name: "Open incidents" }).parentElement!;
     await waitFor(() => expect(within(openCard).getByText("1")).toBeInTheDocument());
     const fixCard = screen.getByRole("heading", { name: "AI fixes today" }).parentElement!;
-    await waitFor(() => expect(fixCard).toHaveTextContent("2 / 5"));
+    await waitFor(() => expect(fixCard).toHaveTextContent("2 / 10"));
   });
 
   it("sends a traffic command for the demo app and shows the backend's answer", async () => {
